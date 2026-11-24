@@ -58,9 +58,29 @@ body{margin:0;background:var(--bg);color:var(--fg);
 #kpiFoot{margin-top:-4px;color:var(--faint);font-size:12px;padding:0 2px;
   display:flex;gap:16px}
 /* main */
-.main{flex:1;display:grid;grid-template-columns:11fr 13fr;gap:8px;min-height:0}
-@media(max-width:1100px){.main{grid-template-columns:1fr}}
-.col{display:flex;flex-direction:column;gap:8px;min-height:0}
+/* Resizable layout: the column split and each column's row split are CSS
+   variables (defaults = the original 11fr/13fr and panel flex values), set by
+   dragging the .gutter elements (app.js initSplitters) and persisted in
+   localStorage ("splashDashSplits"; restored pre-paint in <head>). The
+   gutters replace the 8px gaps, so the default layout is unchanged. */
+.main{flex:1;display:grid;grid-template-columns:var(--split-cols-l,11fr) 8px var(--split-cols-r,13fr);gap:0;min-height:0}
+.col{display:flex;flex-direction:column;gap:0;min-height:0}
+.gutter{position:relative;touch-action:none;user-select:none}
+.gutter::after{content:"";position:absolute;border-radius:2px;background:transparent;transition:background .12s}
+.gutter.gv{cursor:col-resize}
+.gutter.gv::after{top:8px;bottom:8px;left:3px;width:2px}
+.gutter.gh{flex:0 0 8px;cursor:row-resize}
+.gutter.gh::after{left:8px;right:8px;top:3px;height:2px}
+.gutter:hover::after,.gutter.drag::after{background:var(--accent)}
+html.splitting,html.splitting *{user-select:none!important}
+html.splitting.split-v,html.splitting.split-v *{cursor:col-resize!important}
+html.splitting.split-h,html.splitting.split-h *{cursor:row-resize!important}
+/* Row splits only apply in Fit mode (Full = natural heights); a row gutter
+   next to a collapsed card is inert. */
+html.full .gutter.gh{cursor:default;pointer-events:none}
+html.col-livePanel #gutL,html.col-counters #gutL,
+html.col-memPanel #gutR,html.col-histPanel #gutR{cursor:default;pointer-events:none}
+@media(max-width:1100px){.main{grid-template-columns:1fr;gap:8px}.gutter{display:none}.col{gap:8px}}
 .panel{background:var(--panel);border:1px solid var(--border);border-radius:8px;
   padding:10px 12px;min-height:0;overflow:hidden}
 /* Only the card's TOP-LEVEL title bar is the collapse hit target (the
@@ -99,7 +119,8 @@ html.col-livePanel #livePanel > h3,
 html.col-counters #counters > h3,
 html.col-memPanel #memPanel > h3,
 html.col-histPanel #histPanel > h3{margin-bottom:0}
-#livePanel{flex:1.2} #counters{flex:1} #memPanel{flex:1.4} #histPanel{flex:1}
+#livePanel{flex:var(--split-l-top,1.2)} #counters{flex:var(--split-l-bot,1)}
+#memPanel{flex:var(--split-r-top,1.4)} #histPanel{flex:var(--split-r-bot,1)}
 /* Memory panel (t_eb7e0ae9): the schema-6 KV rows (capacity / page size /
    extent + the allocated-vs-budget bar) make the card's natural content
    taller than its fit-mode flex slot — and it already overflowed slightly
@@ -316,6 +337,17 @@ try{
   var __ids={livePanel:1,counters:1,memPanel:1,histPanel:1,logwrap:1};
   if(__c)for(var __k in __c)if(__c[__k]&&__ids[__k])document.documentElement.classList.add("col-"+__k);
 }catch(e){}
+/* Restore the persisted panel splits BEFORE the body paints, same pre-paint
+   pattern: {cols, left, right} are fractions (0..1) for the left column's
+   width and each column's top-card height. Key and variable names must match
+   SPLIT_KEY / applySplits in app.js. */
+try{
+  var __s=JSON.parse(localStorage.getItem("splashDashSplits")||"null"),__r=document.documentElement.style;
+  var __ok=function(v){return typeof v==="number"&&v>0.05&&v<0.95};
+  if(__s&&__ok(__s.cols)){__r.setProperty("--split-cols-l",__s.cols+"fr");__r.setProperty("--split-cols-r",(1-__s.cols)+"fr")}
+  if(__s&&__ok(__s.left)){__r.setProperty("--split-l-top",__s.left);__r.setProperty("--split-l-bot",1-__s.left)}
+  if(__s&&__ok(__s.right)){__r.setProperty("--split-r-top",__s.right);__r.setProperty("--split-r-bot",1-__s.right)}
+}catch(e){}
 </script>
 </head>
 <body>
@@ -367,6 +399,7 @@ try{
       <table class="t" id="dbatchT"></table>
       </div>
     </div>
+    <div class="gutter gh" id="gutL" data-split="left" title="Drag to resize · double-click to reset"></div>
     <div class="panel" id="counters"><h3>Counters <span class="tag">engine lifetime</span><span class="cvr" aria-hidden="true">▾</span></h3>
       <div class="pbody">
       <table class="t" id="cntT"></table>
@@ -374,6 +407,7 @@ try{
       </div>
     </div>
   </div>
+  <div class="gutter gv" id="gutC" data-split="cols" title="Drag to resize · double-click to reset"></div>
   <div class="col">
     <div class="panel" id="memPanel"><h3>Memory &amp; Cache <span class="tag" id="memTag"></span><span class="cvr" aria-hidden="true">▾</span></h3>
       <div class="pbody">
@@ -401,6 +435,7 @@ try{
       </div>
       </div>
     </div>
+    <div class="gutter gh" id="gutR" data-split="right" title="Drag to resize · double-click to reset"></div>
     <div class="panel" id="histPanel"><h3>Latency histograms <span class="tag">adaptive scale · client-diffed</span><span class="cvr" aria-hidden="true">▾</span></h3>
       <div class="pbody">
       <div id="histBox"></div>

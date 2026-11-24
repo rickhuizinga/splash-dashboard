@@ -1520,3 +1520,81 @@ function expandCard(cardId) {
   });
 }
 document.addEventListener("DOMContentLoaded", init);
+
+/* ---------------- resizable panels -----------------------------------------
+ * Three gutters: #gutC between the columns (left column width), #gutL / #gutR
+ * between each column's two cards (top card height). A drag sets CSS
+ * variables on <html> (defaults in index.html reproduce the original
+ * 11fr/13fr and 1.2:1 / 1.4:1 layout) and saves fractions to localStorage;
+ * the <head> script restores them before first paint. Double-click a gutter
+ * to reset it. Row gutters are inert in Full mode and next to a collapsed
+ * card (CSS pointer-events), and all gutters hide in the one-column layout. */
+const SPLIT_KEY = "splashDashSplits";          // must match index.html head script
+const SPLIT_MIN = 0.2, SPLIT_MAX = 0.8;          // keep every card usable
+const SPLIT_VARS = {
+  cols:  ["--split-cols-l", "--split-cols-r", "fr"],
+  left:  ["--split-l-top", "--split-l-bot", ""],
+  right: ["--split-r-top", "--split-r-bot", ""],
+};
+
+function loadSplits() {
+  try { return JSON.parse(localStorage.getItem(SPLIT_KEY) || "{}") || {}; }
+  catch (e) { return {}; }
+}
+
+function applySplit(name, frac) {
+  const [a, b, unit] = SPLIT_VARS[name];
+  const st = document.documentElement.style;
+  if (frac == null) { st.removeProperty(a); st.removeProperty(b); return; }
+  st.setProperty(a, frac.toFixed(4) + unit);
+  st.setProperty(b, (1 - frac).toFixed(4) + unit);
+}
+
+function saveSplit(name, frac) {
+  const s = loadSplits();
+  if (frac == null) delete s[name]; else s[name] = Math.round(frac * 10000) / 10000;
+  try { localStorage.setItem(SPLIT_KEY, JSON.stringify(s)); } catch (e) { /* private mode */ }
+}
+
+function initSplitters() {
+  document.querySelectorAll(".gutter[data-split]").forEach((g) => {
+    const name = g.dataset.split;
+    const vertical = name === "cols";
+    g.addEventListener("dblclick", () => { applySplit(name, null); saveSplit(name, null); });
+    g.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      // The two things being split: the columns of .main, or the two cards
+      // of this gutter's column (its previous/next sibling panels).
+      const box = vertical ? g.parentElement.getBoundingClientRect() : null;
+      const a = vertical ? null : g.previousElementSibling.getBoundingClientRect();
+      const b = vertical ? null : g.nextElementSibling.getBoundingClientRect();
+      ev.preventDefault();
+      g.setPointerCapture(ev.pointerId);
+      g.classList.add("drag");
+      document.documentElement.classList.add("splitting", vertical ? "split-v" : "split-h");
+      let frac = null;
+      const move = (e) => {
+        if (vertical) {
+          const usable = box.width - g.offsetWidth;
+          frac = (e.clientX - box.left - g.offsetWidth / 2) / usable;
+        } else {
+          frac = (e.clientY - a.top - g.offsetHeight / 2) / (a.height + b.height);
+        }
+        frac = Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, frac));
+        applySplit(name, frac);
+      };
+      const up = () => {
+        g.removeEventListener("pointermove", move);
+        g.removeEventListener("pointerup", up);
+        g.removeEventListener("pointercancel", up);
+        g.classList.remove("drag");
+        document.documentElement.classList.remove("splitting", "split-v", "split-h");
+        if (frac != null) saveSplit(name, frac);
+      };
+      g.addEventListener("pointermove", move);
+      g.addEventListener("pointerup", up);
+      g.addEventListener("pointercancel", up);
+    });
+  });
+}
+document.addEventListener("DOMContentLoaded", initSplitters);
