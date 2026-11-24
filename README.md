@@ -27,9 +27,9 @@ Works with any model Splash serves; developed against
   - `GET /api/status` → proxies engine `/status`, injects bearer key, 2 s
     cache. Emits explicit `engine_down` / `auth` states — never silent zeros.
   - `GET /api/log?since=tail:N` → SSE stream following
-    `~/Library/Logs/splash/splash.out.log` **and** `splash.err.log`
-    (incremental; rotation/truncation detected and survived; 15 s keepalive
-    pings).
+    `~/Library/Logs/splash/splash.out.log` **and** `splash.err.log` by
+    default (`--log-out` / `--log-err` to change; incremental;
+    rotation/truncation detected and survived; 15 s keepalive pings).
 - `static/index.html` + `static/app.js` — the whole UI. Vanilla JS, no
   framework, no build step, hand-rolled bar charts.
 - `launchd/ai.splash.dash.plist` — LaunchAgent to run the dashboard under
@@ -37,7 +37,9 @@ Works with any model Splash serves; developed against
 
 ## Run
 
-The backend needs the engine API key in its environment. The key lives in
+If the engine was started with `--api-key`, the backend needs that key in its
+environment (an engine without auth, such as the one Splash.app starts,
+needs none: just run `python3 dash.py`). The key lives in
 the engine's LaunchAgent plist (`~/Library/LaunchAgents/ai.splash.serve.plist`,
 `EnvironmentVariables/SPLASH_API_KEY` — the same value as its `--api-key`
 flag). **Never hardcode it** — load it from the plist at launch:
@@ -50,6 +52,20 @@ python3 dash.py            # → http://127.0.0.1:8280
 ```
 
 Then open <http://127.0.0.1:8280>.
+
+### Log files
+
+By default the log pane follows the engine LaunchAgent's
+`~/Library/Logs/splash/splash.out.log` and `splash.err.log`. If Splash runs
+some other way, point the dashboard at its log, and pass an empty path to
+turn the other stream off:
+
+```bash
+# Splash.app (the GUI)
+python3 dash.py --log-out ~/Library/Logs/Splash/server.log --log-err ''
+# a manager that writes one log file per model, e.g. oMLX
+python3 dash.py --log-out ~/.omlx/logs/splash/<model>.log --log-err ''
+```
 
 ## Run under launchd (optional)
 

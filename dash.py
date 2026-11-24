@@ -6,7 +6,8 @@ engine (127.0.0.1:8200). Serves a single static page plus two API routes:
 
   GET /            -> static files (index.html, app.js)
   GET /api/status  -> proxies /status from the engine, injecting the bearer
-                      key from $SPLASH_API_KEY (never sent to the browser),
+                      key from $SPLASH_API_KEY when set (never sent to the
+                      browser; an engine without auth needs none),
                       2 s cache, reduced payload. Emits an explicit
                       engine_down / auth state when the engine is bad.
   GET /api/log     -> Server-Sent Events stream following
@@ -383,7 +384,8 @@ class StatusProxy:
                                           timeout=ENGINE_TIMEOUT)
         try:
             conn.putrequest("GET", self.path)
-            conn.putheader("Authorization", "Bearer " + API_KEY)
+            if API_KEY:  # Splash.app's engine runs without a key
+                conn.putheader("Authorization", "Bearer " + API_KEY)
             conn.putheader("Accept", "application/json")
             conn.endheaders()
             resp = conn.getresponse()
@@ -400,12 +402,6 @@ class StatusProxy:
                 fetched_at, ok, payload = self._cache
                 if time.time() - fetched_at < STATUS_CACHE_TTL:
                     return dict(ok=ok, payload=payload)
-            if not API_KEY:
-                payload = {"code": "auth",
-                           "detail": "SPLASH_API_KEY is not set in the "
-                                     "dashboard backend environment"}
-                self._cache = (time.time(), False, payload)
-                return dict(ok=False, payload=payload)
             last = None
             for attempt in (0, 1):
                 try:
@@ -561,8 +557,10 @@ class Handler(BaseHTTPRequestHandler):
 # --------------------------------------------------------------------------
 # Log reader thread
 # --------------------------------------------------------------------------
-def start_tailer():
-    tails = [FileTail("out", LOG_OUT), FileTail("err", LOG_ERR)]
+def start_tailer(log_out=LOG_OUT, log_err=LOG_ERR):
+    # An empty path disables that stream (e.g. an engine started by another
+    # manager that writes a single log file).
+    tails = [FileTail(name, path) for name, path in (("out", log_out), ("err", log_err)) if path]
     tailer = LogBroadcaster(tails)
     # Seed: last 500 lines of the live out file + last 100 of the live err
     # file, then follow from the end.
@@ -609,16 +607,23 @@ def main():
                          "keep it that way, the engine key is proxied here)")
     ap.add_argument("--engine-host", default=ENGINE_HOST)
     ap.add_argument("--engine-port", type=int, default=ENGINE_PORT)
+    ap.add_argument("--log-out", default=LOG_OUT, metavar="PATH",
+                    help="engine stdout log to follow (default %(default)s); "
+                         "empty string disables")
+    ap.add_argument("--log-err", default=LOG_ERR, metavar="PATH",
+                    help="engine stderr log to follow (default %(default)s); "
+                         "empty string disables")
     args = ap.parse_args()
     Handler.PROXY = StatusProxy(host=args.engine_host, port=args.engine_port)
-    Handler.TAILER = start_tailer()
+    Handler.TAILER = start_tailer(os.path.expanduser(args.log_out) if args.log_out else "",
+                                  os.path.expanduser(args.log_err) if args.log_err else "")
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True
     sys.stderr.write(
         "[dash] splash-dash listening on http://%s:%d "
         "(engine %s:%d%s, key %s)\n" %
         (args.host, args.port, args.engine_host, args.engine_port,
-         ENGINE_PATH, "loaded from $SPLASH_API_KEY" if API_KEY else "MISSING"))
+         ENGINE_PATH, "loaded from $SPLASH_API_KEY" if API_KEY else "none (engine without auth)"))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
