@@ -372,20 +372,34 @@ class StatusProxy:
     outgoing request to the engine.
     """
 
-    def __init__(self, host=ENGINE_HOST, port=ENGINE_PORT, path=ENGINE_PATH):
+    def __init__(self, host=ENGINE_HOST, port=ENGINE_PORT, path=ENGINE_PATH,
+                 record=None):
         self.host = host
         self.port = port
         self.path = path
+        # Optional engine record: a JSON file {"port": N, "key": "..."} that a
+        # launcher rewrites each time it starts the engine (e.g. an oMLX
+        # splash_path wrapper, see docs/omlx.md). Re-read on every request,
+        # so the dashboard follows the engine across restarts and port moves.
+        self.record = record
         self._cache = None      # (fetched_at, ok, payload)
         self._lock = threading.Lock()
 
+    def _target(self):
+        """(host, port, key) for the next request."""
+        if self.record:
+            with open(self.record, encoding="utf-8") as f:
+                rec = json.load(f)
+            return "127.0.0.1", int(rec["port"]), rec.get("key") or API_KEY
+        return self.host, self.port, API_KEY
+
     def _request_once(self):
-        conn = http.client.HTTPConnection(self.host, self.port,
-                                          timeout=ENGINE_TIMEOUT)
+        host, port, key = self._target()
+        conn = http.client.HTTPConnection(host, port, timeout=ENGINE_TIMEOUT)
         try:
             conn.putrequest("GET", self.path)
-            if API_KEY:  # Splash.app's engine runs without a key
-                conn.putheader("Authorization", "Bearer " + API_KEY)
+            if key:  # Splash.app's engine runs without a key
+                conn.putheader("Authorization", "Bearer " + key)
             conn.putheader("Accept", "application/json")
             conn.endheaders()
             resp = conn.getresponse()
@@ -613,17 +627,26 @@ def main():
     ap.add_argument("--log-err", default=LOG_ERR, metavar="PATH",
                     help="engine stderr log to follow (default %(default)s); "
                          "empty string disables")
+    ap.add_argument("--engine-record", default=None, metavar="PATH",
+                    help="JSON file with the engine's current port and key "
+                         "(overrides --engine-host/--engine-port; see "
+                         "docs/omlx.md)")
     args = ap.parse_args()
-    Handler.PROXY = StatusProxy(host=args.engine_host, port=args.engine_port)
+    Handler.PROXY = StatusProxy(host=args.engine_host, port=args.engine_port,
+                                record=os.path.expanduser(args.engine_record)
+                                if args.engine_record else None)
     Handler.TAILER = start_tailer(os.path.expanduser(args.log_out) if args.log_out else "",
                                   os.path.expanduser(args.log_err) if args.log_err else "")
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True
-    sys.stderr.write(
-        "[dash] splash-dash listening on http://%s:%d "
-        "(engine %s:%d%s, key %s)\n" %
-        (args.host, args.port, args.engine_host, args.engine_port,
-         ENGINE_PATH, "loaded from $SPLASH_API_KEY" if API_KEY else "none (engine without auth)"))
+    if args.engine_record:
+        engine = "from record %s" % args.engine_record
+        key = "from the record"
+    else:
+        engine = "%s:%d%s" % (args.engine_host, args.engine_port, ENGINE_PATH)
+        key = "loaded from $SPLASH_API_KEY" if API_KEY else "none (engine without auth)"
+    sys.stderr.write("[dash] splash-dash listening on http://%s:%d (engine %s, key %s)\n"
+                     % (args.host, args.port, engine, key))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

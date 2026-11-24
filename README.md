@@ -67,6 +67,12 @@ python3 dash.py --log-out ~/Library/Logs/Splash/server.log --log-err ''
 python3 dash.py --log-out ~/.omlx/logs/splash/<model>.log --log-err ''
 ```
 
+### Splash under oMLX
+
+oMLX starts Splash on a random port with a per-start key. See
+[docs/omlx.md](docs/omlx.md) for a small launcher wrapper that records both, and for
+`--engine-record`, which lets the dashboard follow the engine.
+
 ## Run under launchd (optional)
 
 `launchd/ai.splash.dash.plist` is a template. Copy it into place, fix the
