@@ -34,6 +34,7 @@ body{margin:0;background:var(--bg);color:var(--fg);
 .dot.off{background:var(--red);color:var(--red)}
 #readyTxt{font-weight:600;font-size:13px;letter-spacing:1px}
 .hstat{color:var(--dim);font-size:13px}
+.hsep{color:var(--faint);font-size:13px}
 /* Dashboard repo link: GitHub glyph; turns amber with a badge when the
    checkout is behind its origin (see /api/version). */
 .repo{display:inline-flex;align-items:center;gap:6px;color:var(--dim);text-decoration:none;line-height:1}
@@ -375,8 +376,11 @@ try{
     (choice is remembered)">
     <input type="checkbox" id="fitTgl" checked> Fit on screen
   </label>
-  <span class="hstat">schema <b id="hSchema">—</b> · version <b id="hVersion">—</b> ·
+  <!-- Engine group (everything here describes Splash) | dashboard group. -->
+  <span class="hstat">Splash Engine <b id="hVersion">—</b> · schema <b id="hSchema">—</b> ·
     <span id="hLastPoll">last poll —</span></span>
+  <span class="hsep" aria-hidden="true">│</span>
+  <span class="hstat"><b id="hProject">splash-dashboard</b></span>
   <!-- Dashboard repo link + update indicator (GET /api/version). -->
   <a id="repoLink" class="repo" href="https://github.com/rickhuizinga/splash-dashboard"
      target="_blank" rel="noopener" title="splash-dashboard on GitHub">

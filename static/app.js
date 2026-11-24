@@ -309,7 +309,9 @@ function renderHeader(p) {
   // the build_id stays discoverable in the hover tooltip — same pattern as
   // hModel above. If the version is unknown (no check has ever succeeded),
   // fall back to the build_id slice, which is what the header showed before.
-  $("hVersion").textContent = p.engine_version || (b ? b.slice(0, 8) : "—");
+  $("hVersion").textContent = p.engine_version
+    ? "v" + String(p.engine_version).replace(/^v/i, "")
+    : (b ? b.slice(0, 8) : "—");
   if (b) $("hVersion").title = "build " + b.slice(0, 8);
   $("hCtx").textContent = "context " + fmtInt(p.maximum_context_tokens) + " tokens";
   // uptime ticks every second
@@ -1618,6 +1620,13 @@ function renderVersion(v) {
   if (!a) return;
   const url = v.repo_url || a.href;
   const at = v.local_short ? ` @ ${v.local_short}${v.dirty ? " (local changes)" : ""}` : "";
+  const proj = $("hProject");
+  if (proj) {
+    // Project name from the repo URL, so a fork or rename shows its own name.
+    proj.textContent = (url.split("/").filter(Boolean).pop() || "splash-dashboard");
+    proj.title = `dashboard ${proj.textContent}${at}` +
+      (v.branch && v.default_branch && v.branch !== v.default_branch ? ` on branch ${v.branch}` : "");
+  }
   a.classList.toggle("upd", v.state === "update" || v.state === "diverged");
   badge.hidden = true;
   btn.hidden = true;
