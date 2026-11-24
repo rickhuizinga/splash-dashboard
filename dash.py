@@ -471,11 +471,144 @@ class StatusProxy:
 # --------------------------------------------------------------------------
 # HTTP handler
 # --------------------------------------------------------------------------
+REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+UPSTREAM_URL = "https://github.com/rickhuizinga/splash-dashboard"
+UPDATE_INTERVAL = 6 * 3600       # seconds between background update checks
+UPDATE_MIN_GAP = 60              # rate limit for ?refresh=1
+
+
+class UpdateChecker:
+    """Is this checkout behind its origin's default branch?
+
+    Read-only: `git fetch` of the default branch into its remote-tracking ref,
+    then commit counts. Runs at startup and every UPDATE_INTERVAL; the result
+    is cached for GET /api/version. install() fast-forwards the checkout
+    (`git pull --ff-only`) only when it is safe: behind (not diverged), no
+    local edits to tracked files, on the default branch, and running under
+    launchd, so exiting gets the new code started by KeepAlive.
+    """
+
+    def __init__(self, repo_dir=REPO_DIR, enabled=True):
+        self.repo_dir = repo_dir
+        self.enabled = enabled
+        self._lock = threading.Lock()
+        self._last = ({"state": "unknown", "reason": "not checked yet"} if enabled
+                      else {"state": "disabled", "reason": "update check disabled"})
+        self._last["repo_url"] = self._repo_url()
+        self._checked_at = 0.0
+
+    def _git(self, *args, timeout=20):
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+        try:
+            r = subprocess.run(["git", "-C", self.repo_dir] + list(args),
+                               capture_output=True, text=True, timeout=timeout, env=env)
+            return r.returncode, r.stdout.strip(), r.stderr.strip()
+        except (OSError, subprocess.SubprocessError) as e:
+            return 1, "", str(e)
+
+    @staticmethod
+    def under_launchd():
+        # launchd sets XPC_SERVICE_NAME to the job label; shells have "0"/unset.
+        return os.environ.get("XPC_SERVICE_NAME", "0") not in ("", "0")
+
+    def _repo_url(self):
+        rc, url, _ = self._git("config", "--get", "remote.origin.url")
+        if rc != 0 or not url:
+            return UPSTREAM_URL
+        m = re.match(r"^(?:git@github\.com:|ssh://git@github\.com/|https?://github\.com/)"
+                     r"([^/]+)/(.+?)(?:\.git)?/?$", url)
+        return "https://github.com/%s/%s" % m.groups() if m else UPSTREAM_URL
+
+    def check(self, force=False):
+        with self._lock:
+            if not self.enabled:
+                return dict(self._last, state="disabled", reason="update check disabled")
+            if not force and self._checked_at and time.time() - self._checked_at < UPDATE_MIN_GAP:
+                return dict(self._last)
+            self._checked_at = time.time()
+            self._last = self._check()
+            return dict(self._last)
+
+    def cached(self):
+        with self._lock:
+            return dict(self._last)
+
+    def _check(self):
+        url = self._repo_url()
+        out = {"repo_url": url, "checked_at": time.time()}
+        rc, _, _ = self._git("rev-parse", "--is-inside-work-tree")
+        if rc != 0:
+            return dict(out, state="unknown", reason="not a git checkout")
+        _, head, _ = self._git("rev-parse", "HEAD")
+        _, branch, _ = self._git("rev-parse", "--abbrev-ref", "HEAD")
+        _, dirty, _ = self._git("status", "--porcelain", "--untracked-files=no")
+        rc, sym, _ = self._git("ls-remote", "--symref", "origin", "HEAD", timeout=30)
+        m = re.search(r"ref: refs/heads/(\S+)\s+HEAD", sym) if rc == 0 else None
+        default = m.group(1) if m else "main"
+        rc, _, err = self._git("fetch", "--quiet", "--no-tags", "origin",
+                               "+refs/heads/%s:refs/remotes/origin/%s" % (default, default),
+                               timeout=60)
+        out.update(local=head, local_short=head[:7], branch=branch,
+                   dirty=bool(dirty), default_branch=default)
+        if rc != 0:
+            return dict(out, state="unknown",
+                        reason="could not reach origin: %s" % (err.splitlines() or ["?"])[-1])
+        _, remote, _ = self._git("rev-parse", "refs/remotes/origin/" + default)
+        _, behind, _ = self._git("rev-list", "--count", "HEAD..refs/remotes/origin/" + default)
+        _, ahead, _ = self._git("rev-list", "--count", "refs/remotes/origin/%s..HEAD" % default)
+        behind, ahead = int(behind or 0), int(ahead or 0)
+        state = ("diverged" if behind and ahead else "update" if behind
+                 else "ahead" if ahead else "current")
+        why_not = []
+        if state != "update":
+            why_not.append("not a fast-forward update" if state == "diverged" else "nothing to install")
+        if dirty:
+            why_not.append("local changes to tracked files")
+        if branch != default:
+            why_not.append("checked out on '%s', not '%s'" % (branch, default))
+        if not self.under_launchd():
+            why_not.append("not running under launchd (restart it yourself after pulling)")
+        return dict(out, state=state, remote=remote, remote_short=remote[:7],
+                    behind=behind, ahead=ahead,
+                    compare_url=("%s/compare/%s...%s" % (url, head[:12], remote[:12])
+                                 if behind else "%s/commits/%s" % (url, default)),
+                    can_install=state == "update" and not why_not,
+                    not_installable=why_not,
+                    install_cmd="git -C %s pull --ff-only origin %s" % (self.repo_dir, default))
+
+    def install(self):
+        """Fast-forward and exit (launchd restarts us). Returns a result dict."""
+        info = self.check(force=True)
+        if not info.get("can_install"):
+            return {"ok": False, "detail": "; ".join(info.get("not_installable") or [info.get("reason", "?")])}
+        rc, out, err = self._git("pull", "--ff-only", "--quiet", "origin",
+                                 info["default_branch"], timeout=120)
+        if rc != 0:
+            return {"ok": False, "detail": "git pull failed: %s" % (err or out)}
+        _, head, _ = self._git("rev-parse", "HEAD")
+        # Give the response time to flush, then exit; KeepAlive restarts us
+        # on the new code (static files are already live).
+        threading.Timer(1.0, lambda: os._exit(0)).start()
+        return {"ok": True, "installed": head[:7], "restarting": True}
+
+    def start(self):
+        if not self.enabled:
+            return
+
+        def loop():
+            time.sleep(5)
+            while True:
+                self.check(force=True)
+                time.sleep(UPDATE_INTERVAL)
+        threading.Thread(target=loop, daemon=True, name="update-check").start()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "splash-dash/1.1"
     protocol_version = "HTTP/1.1"
     PROXY = None
     TAILER = None
+    UPDATER = None
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
@@ -526,8 +659,33 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(res)
         elif u.path == "/api/log":
             self._sse(parse_qs(u.query))
+        elif u.path == "/api/version":
+            refresh = parse_qs(u.query).get("refresh", ["0"])[0] == "1"
+            info = self.UPDATER.check() if refresh else self.UPDATER.cached()
+            info["local_request"] = self._is_local()
+            self._send_json(info)
         else:
             self._send_json({"error": "not found"}, 404)
+
+    def _is_local(self):
+        return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        if u.path != "/api/update/install":
+            self._send_json({"error": "not found"}, 404)
+            return
+        # Only from this machine, and only from our own page: a custom header
+        # forces a CORS preflight that this server never answers, so another
+        # site cannot trigger an install from a visitor's browser.
+        if not self._is_local() or self.headers.get("X-Splash-Dash") != "install":
+            self._send_json({"ok": False, "detail": "install is allowed only from this machine"}, 403)
+            return
+        try:
+            res = self.UPDATER.install()
+        except Exception as e:  # never crash the server over an update
+            res = {"ok": False, "detail": "install error: %s" % e}
+        self._send_json(res, 200 if res.get("ok") else 409)
 
     def _sse(self, query):
         q = query.get("since", ["tail:200"])[0]
@@ -631,7 +789,12 @@ def main():
                     help="JSON file with the engine's current port and key "
                          "(overrides --engine-host/--engine-port; see "
                          "docs/omlx.md)")
+    ap.add_argument("--no-update-check", action="store_true",
+                    help="don't check the dashboard's git origin for updates "
+                         "(the check is a read-only `git fetch` every 6 h)")
     args = ap.parse_args()
+    Handler.UPDATER = UpdateChecker(enabled=not args.no_update_check)
+    Handler.UPDATER.start()
     Handler.PROXY = StatusProxy(host=args.engine_host, port=args.engine_port,
                                 record=os.path.expanduser(args.engine_record)
                                 if args.engine_record else None)

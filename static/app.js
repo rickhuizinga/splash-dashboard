@@ -1598,3 +1598,86 @@ function initSplitters() {
   });
 }
 document.addEventListener("DOMContentLoaded", initSplitters);
+
+/* ---------------- dashboard repo link + update indicator ------------------
+ * GET /api/version: the backend's cached check of this checkout against its
+ * git origin (read-only fetch at startup and every 6 h). The GitHub glyph
+ * links to the repo; when the checkout is behind, it turns amber with a
+ * badge and links to the compare view. "Install update" appears only when
+ * the backend says the update is installable AND this page was opened on the
+ * dashboard's own machine (the backend enforces both). */
+const UPD_POLL_MS = 30 * 60 * 1000;
+
+async function fetchVersion(refresh) {
+  const r = await fetch("/api/version" + (refresh ? "?refresh=1" : ""), {cache: "no-store"});
+  return r.json();
+}
+
+function renderVersion(v) {
+  const a = $("repoLink"), badge = $("updBadge"), btn = $("updInstall");
+  if (!a) return;
+  const url = v.repo_url || a.href;
+  const at = v.local_short ? ` @ ${v.local_short}${v.dirty ? " (local changes)" : ""}` : "";
+  a.classList.toggle("upd", v.state === "update" || v.state === "diverged");
+  badge.hidden = true;
+  btn.hidden = true;
+  if (v.state === "update" || v.state === "diverged") {
+    a.href = v.compare_url || url;
+    badge.textContent = v.state === "update" ? `update · ${v.behind}` : "diverged";
+    badge.hidden = false;
+    const how = v.can_install
+      ? "Use Install update, or run:"
+      : "To install" + ((v.not_installable || []).length ? ` (${v.not_installable.join("; ")})` : "") + ", run:";
+    a.title = `splash-dashboard${at}: ${v.behind} new commit${v.behind === 1 ? "" : "s"} on ` +
+      `${v.default_branch} (${v.local_short} → ${v.remote_short}). Click to see what changed.\n` +
+      `${how}\n${v.install_cmd}`;
+    btn.hidden = !(v.can_install && v.local_request);
+  } else {
+    a.href = url;
+    const note = {current: "up to date", ahead: `ahead of ${v.default_branch || "origin"}`,
+                  disabled: "update check off", unknown: v.reason || "update status unknown"}[v.state] || "";
+    a.title = `splash-dashboard on GitHub${at}${note ? " · " + note : ""}`;
+  }
+}
+
+async function installUpdate() {
+  const btn = $("updInstall");
+  let v;
+  try { v = await fetchVersion(true); } catch (e) { return; }
+  if (!v.can_install) { renderVersion(v); return; }
+  if (!window.confirm(`Install ${v.behind} new commit${v.behind === 1 ? "" : "s"} ` +
+                      `(${v.local_short} → ${v.remote_short}) and restart the dashboard?`)) return;
+  btn.disabled = true;
+  btn.textContent = "Installing…";
+  try {
+    const r = await fetch("/api/update/install", {method: "POST", headers: {"X-Splash-Dash": "install"}});
+    const res = await r.json();
+    if (!res.ok) throw new Error(res.detail || "install failed");
+    btn.textContent = "Restarting…";
+    const target = res.installed;
+    for (let i = 0; i < 30; i++) {        // wait for the restarted backend
+      await new Promise((ok) => setTimeout(ok, 1000));
+      try {
+        const nv = await fetchVersion(false);
+        if (nv.local_short === target) { location.reload(); return; }
+      } catch (e) { /* backend still restarting */ }
+    }
+    btn.textContent = "Installed — reload";
+    btn.disabled = false;
+    btn.onclick = () => location.reload();
+  } catch (e) {
+    btn.textContent = "Install failed";
+    btn.title = String(e.message || e);
+    btn.disabled = false;
+  }
+}
+
+function initVersion() {
+  const btn = $("updInstall");
+  if (btn) btn.addEventListener("click", installUpdate);
+  const tick = () => fetchVersion(false).then(renderVersion).catch(() => {});
+  tick();
+  setTimeout(tick, 15000);                // the backend's first check lands ~5-10 s after start
+  setInterval(tick, UPD_POLL_MS);
+}
+document.addEventListener("DOMContentLoaded", initVersion);
