@@ -94,6 +94,14 @@ mismatch** banner (engine HTTP 401/403) rather than fake data.
   decode batch (width, drafted/accepted, rate), batch-width history.
 - **Memory** — resident vs governor limit bar, system pressure color
   (green/amber/red), KV pages, reclaim, admission.
+  - **SSD spill tier** — KV demote/restore to disk (when enabled).
+  - **Expert tier** (MoE models) — routed experts loaded in the GPU-memory
+    store vs read from SSD: loaded / total with a bar, store slots and size,
+    expert hit rate for decode and prefill (since engine start and over the
+    last minute, diffed client-side), SSD bytes read, and the per-layer
+    embedding table's cache hit rate. Hidden when the engine reports no
+    `streamed_experts`. Tip: "loaded" fills toward "slots" as experts are
+    used after a start, so the since-start hit rate is low for a while.
 - **Counters** — requests submitted/completed/cancelled/failed, capacity
   failures, denied reservations, evictions (all engine-lifetime).
 - **Latency histograms** — client-side diff of the engine's cumulative

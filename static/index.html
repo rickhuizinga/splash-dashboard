@@ -286,6 +286,9 @@ html.full.col-logwrap .logwrap{min-height:0}
 #fitWrap{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;
   color:var(--dim);cursor:pointer;user-select:none}
 #fitWrap input{accent-color:var(--accent);margin:0;cursor:pointer}
+/* Expert tier bar (same look as the SSD bar) */
+#expBarWrap{height:6px;background:var(--panel2);border:1px solid var(--border);border-radius:4px;overflow:hidden;margin:4px 0 6px}
+#expBarFill{height:100%;background:var(--blue);width:0}
 </style>
 <script>
 /* Apply the persisted "Fit on screen" mode to <html> BEFORE the rest of the
@@ -388,6 +391,14 @@ try{
         <table class="t" id="ssdT"></table>
       </div>
       <div id="ssdOff" hidden>SSD cache: disabled</div>
+      <!-- Expert tier. Routed-expert weights: GPU-memory store vs SSD.
+           Hidden when the engine reports no streamed_experts. -->
+      <div id="expSec" hidden>
+        <h3 style="margin-top:8px">Expert tier <span class="tag">memory store / SSD · since start + last min</span></h3>
+        <div id="expLine"></div>
+        <div id="expBarWrap"><div id="expBarFill"></div></div>
+        <table class="t" id="expT"></table>
+      </div>
       </div>
     </div>
     <div class="panel" id="histPanel"><h3>Latency histograms <span class="tag">adaptive scale · client-diffed</span><span class="cvr" aria-hidden="true">▾</span></h3>

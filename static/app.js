@@ -540,6 +540,7 @@ function renderMemory(p) {
   // dropped (t_6ad1b4c7) to free panel space for the SSD tier — the #admT
   // table element is gone from index.html.
   renderSSD(p);
+  renderExperts(p);
 }
 
 /* ---------------- SSD spill tier (Splash 1.4.0) ---------------------------
@@ -614,6 +615,67 @@ function renderSSD(p) {
   if (issues.length) pairs.push(["tier health", issues.join(" · "), "bad"]);
 
   const tbl = $("ssdT");
+  if (tbl) tbl.innerHTML = rows(pairs);
+}
+
+/* ---------------- Expert tier ----------------------------------------
+ * Routed experts live in a GPU-memory store with a fixed number of slots;
+ * the rest are read from SSD when routed. "resident" fills as experts are
+ * used after a start. Splash reports cumulative routed/read counters since
+ * engine start; "last min" is diffed client-side from successive polls, and
+ * the ring resets when the engine restarts (counters go down). */
+const EXP_RING = [];          // {t, pr, pd, dr, dd, tr, td} cumulative samples
+function expWindow(key) {      // hit ratio over ~60 s for counter pair key
+  if (EXP_RING.length < 2) return null;
+  const now = EXP_RING[EXP_RING.length - 1];
+  const old = EXP_RING.find(s => now.t - s.t <= 65000) || EXP_RING[0];
+  const routed = now[key + "r"] - old[key + "r"];
+  const read = now[key + "d"] - old[key + "d"];
+  return routed > 0 ? Math.max(0, 1 - read / routed) : null;
+}
+function pctOr(x) { return (x == null) ? "—" : (100 * x).toFixed(1) + "%"; }
+
+function renderExperts(p) {
+  const sec = $("expSec");
+  if (!sec) return;
+  const se = p.streamed_experts || {};
+  const st = p.streamed_table || {};
+  const total = se.experts || 0;
+  if (!total) { sec.hidden = true; return; }
+  sec.hidden = false;
+
+  const pre = se.prefill || {}, dec = se.decode || {};
+  const tpre = st.prefill || {}, tdec = st.decode || {};
+  const s = {t: Date.now(), pr: pre.routed || 0, pd: pre.read || 0, dr: dec.routed || 0, dd: dec.read || 0,
+             tr: (tdec.unique_rows || 0), td: (tdec.read_rows || 0)};
+  const last = EXP_RING[EXP_RING.length - 1];
+  if (last && (s.pr < last.pr || s.dr < last.dr)) EXP_RING.length = 0;   // engine restarted
+  EXP_RING.push(s);
+  while (EXP_RING.length && s.t - EXP_RING[0].t > 120000) EXP_RING.shift();
+
+  const slots = se.slots || 0, resident = se.resident || 0;
+  const line = $("expLine");
+  if (line) {
+    line.innerHTML =
+      `In memory <b>${fmtInt(resident)}</b> / ${fmtInt(total)} experts ` +
+      `<b>${(100 * resident / total).toFixed(0)}%</b>` +
+      ` &nbsp;·&nbsp; store ${fmtInt(slots)} slots (${(100 * slots / total).toFixed(0)}%, ${fmtGiB(se.arena_bytes)})` +
+      ` &nbsp;·&nbsp; SSD only ${fmtInt(total - resident)}`;
+  }
+  const bar = $("expBarFill");
+  if (bar) bar.style.width = (100 * resident / total).toFixed(1) + "%";
+
+  const pairs = [
+    ["decode hit rate", `${pctOr(dec.hit_rate)} since start · ${pctOr(expWindow("d"))} last min`],
+    ["prefill hit rate", `${pctOr(pre.hit_rate)} since start · ${pctOr(expWindow("p"))} last min`],
+    ["expert SSD reads", `decode ${fmtGiB(dec.read_bytes)} · prefill ${fmtGiB(pre.read_bytes)} (since start)`],
+  ];
+  if (st.table_bytes) {
+    pairs.push(["embedding table", `${fmtGiB(st.table_bytes)} on SSD · cache ${fmtGiB(st.cache_bytes)} · ` +
+      `decode hit ${pctOr(tdec.hit_rate)} since start · ${pctOr(expWindow("t"))} last min`]);
+  }
+  if (se.shrinks || se.regrows) pairs.push(["store resizes", `${fmtInt(se.shrinks)} shrinks · ${fmtInt(se.regrows)} regrows`, "warn"]);
+  const tbl = $("expT");
   if (tbl) tbl.innerHTML = rows(pairs);
 }
 
