@@ -329,12 +329,14 @@ html.full.col-logwrap .logwrap{min-height:0}
 #fitWrap{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;
   color:var(--dim);cursor:pointer;user-select:none}
 #fitWrap input{accent-color:var(--accent);margin:0;cursor:pointer}
-/* Expert tier bar (same look as the SSD bar) */
-#expBarWrap{height:6px;background:var(--panel2);border:1px solid var(--border);border-radius:4px;overflow:hidden;margin:4px 0 6px}
-#expBarFill{height:100%;background:var(--blue);width:0}
+/* Expert tier bar: the same 10px bar as the KV and SSD bars */
+#expBarWrap{background:var(--panel2);border-radius:5px;height:10px;overflow:hidden;
+  display:flex;margin:4px 0 3px}
+#expBarFill{height:100%;width:0%;background:var(--blue);transition:width .5s}
 /* PLE row-cache fill bar (same look) */
-#pleBarWrap{height:6px;background:var(--panel2);border:1px solid var(--border);border-radius:4px;overflow:hidden;margin:4px 0 6px}
-#pleBarFill{height:100%;background:var(--blue);width:0}
+#pleBarWrap{background:var(--panel2);border-radius:5px;height:10px;overflow:hidden;
+  display:flex;margin:4px 0 3px}
+#pleBarFill{height:100%;width:0%;background:var(--blue);transition:width .5s}
 </style>
 <script>
 /* Apply the persisted "Fit on screen" mode to <html> BEFORE the rest of the
