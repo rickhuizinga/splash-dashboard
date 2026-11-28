@@ -360,16 +360,22 @@ function renderKpis(p) {
   $("sDraft").textContent = (m.drafted_tokens != null ?
     `${fmtInt(m.accepted_draft_tokens)}/${fmtInt(m.drafted_tokens)} drafted` : "") +
     (m.metal_failures ? ` · ${m.metal_failures} metal fails` : "");
-  $("vCache").textContent = c.hit_rate != null ? fmtPct(c.hit_rate) : "—";
-  // Schema 6 (Splash 1.2.0): the derived cache.lookups counter was removed
-  // from /status. The engine's hit_rate is computed on hits / (hits +
-  // cold_misses) — verified against the live payload (2026-10-03):
-  // 245 / (245 + 4) = 0.983935… == cache.hit_rate exactly. The denominator
-  // is therefore recomputed from those two live fields and the ratio shown
-  // here is exactly the engine's own hit-rate basis.
+  // Cache headline: token-weighted hit rate — kv_hit_tokens /
+  // (kv_hit_tokens + prefill_input_tokens). This measures prefill compute
+  // actually avoided. The engine's own cache.hit_rate is LOOKUP-based —
+  // hits/(hits+cold_misses), where each novel prompt costs one cold miss
+  // regardless of prompt size — and reads far lower (e.g. 70% vs 98.4%
+  // token-weighted on the 2026-11-28 payload). The engine's number and the
+  // lookups fraction moved to the subline so the /status basis stays
+  // visible. (Rick, 2026-11-28.)
+  const cTokBase = (c.kv_hit_tokens != null && m.prefill_input_tokens != null)
+    ? c.kv_hit_tokens + m.prefill_input_tokens : null;
+  $("vCache").textContent = cTokBase
+    ? fmtPct(c.kv_hit_tokens / cTokBase) : "—";
   const cLookups = (c.hits != null || c.cold_misses != null)
     ? (c.hits || 0) + (c.cold_misses || 0) : null;
-  $("sCache").textContent = `${fmtInt(c.hits)}/${fmtInt(cLookups)} lookups · ` +
+  $("sCache").textContent =
+    `engine ${fmtPct(c.hit_rate)} · ${fmtInt(c.hits)}/${fmtInt(cLookups)} lookups · ` +
     `${fmtInt(c.kv_hit_tokens)} tok reused`;
   const tt = m.ttft_ms || {};
   $("vTtft").textContent = tt.p50 != null ? humanMs(tt.p50) : "—";
