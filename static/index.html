@@ -304,6 +304,16 @@ html.full .logwrap{flex:0 0 auto;height:auto;min-height:300px;max-height:50vh}
    is absent. */
 html.col-livePanel #livePanel, html.col-counters #counters,
 html.col-memPanel #memPanel, html.col-histPanel #histPanel{flex:0 0 auto}
+/* ...and its sibling must take the whole column. The rule above relied on the
+   sibling's flex-grow, but after a gutter drag that is the saved split fraction
+   (e.g. 0.54), and flex items whose grow factors sum below 1 fill only that
+   fraction of the free space, so the sibling stopped short and left a gap.
+   Fit mode only (Full mode uses natural heights); skipped when both cards of a
+   column are collapsed. */
+html.col-histPanel:not(.full):not(.col-memPanel) #memPanel,
+html.col-memPanel:not(.full):not(.col-histPanel) #histPanel,
+html.col-counters:not(.full):not(.col-livePanel) #livePanel,
+html.col-livePanel:not(.full):not(.col-counters) #counters{flex:1 1 0}
 html.col-logwrap .logwrap{flex:0 0 auto;height:auto;min-height:0;max-height:none}
 /* Collapsed log: hide the body (and the pause chip, which overlays it).
    The SSE stream + buffer keep running into the hidden DOM (see app.js):
