@@ -543,6 +543,7 @@ function renderMemory(p) {
   // table element is gone from index.html.
   renderSSD(p);
   renderExperts(p);
+  renderPLE(p);
 }
 
 /* ---------------- SSD spill tier (Splash 1.4.0) ---------------------------
@@ -643,17 +644,35 @@ function renderExperts(p) {
   const se = p.streamed_experts || {};
   const st = p.streamed_table || {};
   const total = se.experts || 0;
-  if (!total) { sec.hidden = true; return; }
-  sec.hidden = false;
+  const barWrap = $("expBarWrap"), tbl0 = $("expT");
 
+  // Ring sample first, so the PLE section's "last min" works even with no expert streaming.
   const pre = se.prefill || {}, dec = se.decode || {};
   const tpre = st.prefill || {}, tdec = st.decode || {};
   const s = {t: Date.now(), pr: pre.routed || 0, pd: pre.read || 0, dr: dec.routed || 0, dd: dec.read || 0,
-             tr: (tdec.unique_rows || 0), td: (tdec.read_rows || 0)};
+             tr: (tdec.unique_rows || 0), td: (tdec.read_rows || 0),
+             ur: (tpre.unique_rows || 0), ud: (tpre.read_rows || 0)};
   const last = EXP_RING[EXP_RING.length - 1];
-  if (last && (s.pr < last.pr || s.dr < last.dr)) EXP_RING.length = 0;   // engine restarted
+  if (last && (s.pr < last.pr || s.dr < last.dr || s.tr < last.tr || s.ur < last.ur)) EXP_RING.length = 0;   // engine restarted
   EXP_RING.push(s);
   while (EXP_RING.length && s.t - EXP_RING[0].t > 120000) EXP_RING.shift();
+
+  if (!total) {
+    // No streamed experts: either every routed expert fits in the resident weights
+    // (e.g. --expert-memory large enough) or the model is dense. One line, no bar/table.
+    const b = (p.memory_plan && p.memory_plan.budget) || {};
+    const w = b.target_weights_bytes;
+    if (w == null && !st.table_bytes) { sec.hidden = true; return; }
+    sec.hidden = false;
+    if (barWrap) barWrap.hidden = true;
+    if (tbl0) tbl0.innerHTML = "";
+    const line = $("expLine");
+    if (line) line.innerHTML = `No expert streaming: all weights resident in memory` +
+      (w != null ? ` (<b>${fmtGiB(w)}</b>)` : "") + ` &nbsp;·&nbsp; 0 expert SSD reads`;
+    return;
+  }
+  sec.hidden = false;
+  if (barWrap) barWrap.hidden = false;
 
   const slots = se.slots || 0, resident = se.resident || 0;
   const line = $("expLine");
@@ -672,12 +691,55 @@ function renderExperts(p) {
     ["prefill hit rate", `${pctOr(pre.hit_rate)} since start · ${pctOr(expWindow("p"))} last min`],
     ["expert SSD reads", `decode ${fmtGiB(dec.read_bytes)} · prefill ${fmtGiB(pre.read_bytes)} (since start)`],
   ];
-  if (st.table_bytes) {
-    pairs.push(["embedding table", `${fmtGiB(st.table_bytes)} on SSD · cache ${fmtGiB(st.cache_bytes)} · ` +
-      `decode hit ${pctOr(tdec.hit_rate)} since start · ${pctOr(expWindow("t"))} last min`]);
-  }
+  // (The PLE / embedding table now has its own section: renderPLE.)
   if (se.shrinks || se.regrows) pairs.push(["store resizes", `${fmtInt(se.shrinks)} shrinks · ${fmtInt(se.regrows)} regrows`, "warn"]);
   const tbl = $("expT");
+  if (tbl) tbl.innerHTML = rows(pairs);
+}
+
+/* ---------------- PLE table (per-layer token embeddings) -------------------
+ * Splash streams the PLE table (status.streamed_table, e.g.
+ * per_layer_token_embd.weight, ~28.8 GB) from SSD and keeps hot rows in a cache
+ * sized by --ple-memory. Fill = cached_rows / cache_capacity_rows. Hit rates are
+ * cumulative since engine start; "last min" comes from the shared EXP_RING
+ * (keys t = decode rows, u = prefill rows). Health rows are exception-only. */
+function renderPLE(p) {
+  const sec = $("pleSec");
+  if (!sec) return;
+  const st = p.streamed_table || {};
+  if (!st.table_bytes) { sec.hidden = true; return; }
+  sec.hidden = false;
+
+  const cap = st.cache_capacity_rows || 0, cached = st.cached_rows || 0;
+  const fill = cap > 0 ? Math.min(100, 100 * cached / cap) : 0;
+  const line = $("pleLine");
+  if (line) {
+    line.innerHTML =
+      `Cache <b>${fmtGiB(st.cache_bytes)}</b> of ${fmtGiB(st.table_bytes)} table` +
+      ` &nbsp;·&nbsp; rows <b>${fmtInt(cached)}</b> / ${fmtInt(cap)} <b>${fill.toFixed(0)}%</b>` +
+      (st.table ? ` &nbsp;·&nbsp; <span style="color:var(--dim)">${st.table}</span>` : "");
+  }
+  const bar = $("pleBarFill");
+  if (bar) bar.style.width = fill.toFixed(1) + "%";
+
+  const pre = st.prefill || {}, dec = st.decode || {};
+  const pairs = [
+    ["decode hit rate", `${pctOr(dec.hit_rate)} since start · ${pctOr(expWindow("t"))} last min`],
+    ["prefill hit rate", `${pctOr(pre.hit_rate)} since start · ${pctOr(expWindow("u"))} last min`],
+    ["PLE SSD reads", `${fmtGiB(st.read_bytes)} · decode ${fmtInt(dec.read_rows)} rows · prefill ${fmtInt(pre.read_rows)} rows (since start)`],
+    ["evictions", fmtInt(st.evictions) + (st.evictions ? "" : " (cache never full)")],
+  ];
+  if (st.prefetch_requested_rows) {
+    pairs.push(["prefetch", `${fmtInt(st.prefetch_read_rows)} read of ${fmtInt(st.prefetch_requested_rows)} requested` +
+      (st.prefetch_dropped_rows ? ` · ${fmtInt(st.prefetch_dropped_rows)} dropped` : "")]);
+  }
+  const issues = [];
+  if (st.read_errors) issues.push(`${fmtInt(st.read_errors)} read errors`);
+  if (st.read_retries) issues.push(`${fmtInt(st.read_retries)} read retries`);
+  if (st.poisoned) issues.push("poisoned");
+  if (st.failure) issues.push(`failure: ${st.failure}`);
+  if (issues.length) pairs.push(["table health", issues.join(" · "), "bad"]);
+  const tbl = $("pleT");
   if (tbl) tbl.innerHTML = rows(pairs);
 }
 
