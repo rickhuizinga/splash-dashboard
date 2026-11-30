@@ -72,6 +72,12 @@ function collapseMap() {
   return m;
 }
 function saveCollapse(m) { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(m)); }
+function expandLogLeft() {
+  S._collapseGuardAt = Date.now();
+  setLogDocked(true);
+  setCollapsed("logwrap", false);
+  expandCard("logwrap");
+}
 function isCollapsed(cardId) { return document.documentElement.classList.contains("col-" + cardId); }
 function setCollapsed(cardId, col) {
   // The `col-<cardId>` class on <html> is the SOLE state the CSS reads
@@ -86,6 +92,13 @@ function setCollapsed(cardId, col) {
   const m = collapseMap();
   if (col) m[cardId] = true; else delete m[cardId];
   saveCollapse(m);
+}
+
+function setLogDocked(docked) {
+  const gutter = $("gutLog");
+  const container = docked ? $("leftCol") : $("leftCol").parentElement;
+  if (gutter.parentElement !== container) container.append(gutter, $("logwrap"));
+  document.documentElement.classList.toggle("log-left", docked);
 }
 
 const S = {
@@ -309,9 +322,11 @@ function renderHeader(p) {
   // the build_id stays discoverable in the hover tooltip — same pattern as
   // hModel above. If the version is unknown (no check has ever succeeded),
   // fall back to the build_id slice, which is what the header showed before.
-  $("hVersion").textContent = p.engine_version || (b ? b.slice(0, 8) : "—");
+  $("hVersion").textContent = p.engine_version
+    ? "v" + String(p.engine_version).replace(/^v/i, "")
+    : (b ? b.slice(0, 8) : "—");
   if (b) $("hVersion").title = "build " + b.slice(0, 8);
-  $("hCtx").textContent = "context " + fmtInt(p.maximum_context_tokens) + " tokens";
+  $("hCtx").textContent = "Context window " + fmtInt(p.maximum_context_tokens) + " tokens";
   // uptime ticks every second
   tickUptime();
   // device line
@@ -320,7 +335,7 @@ function renderHeader(p) {
   if (d && d.device_name) dev.push(d.device_name);
   if (d && d.gpu_core_count != null) dev.push(d.gpu_core_count + " GPU cores");
   if (d && d.macos_version) dev.push("macOS " + shortMacos(d.macos_version));
-  $("devline").textContent = dev.join(" · ");
+  $("devSpec").textContent = dev.join(" · ");
 }
 
 let _upTimer = null;
@@ -370,13 +385,14 @@ function renderKpis(p) {
   // visible. (Rick, 2026-11-28.)
   const cTokBase = (c.kv_hit_tokens != null && m.prefill_input_tokens != null)
     ? c.kv_hit_tokens + m.prefill_input_tokens : null;
-  $("vCache").textContent = cTokBase
+  $("vCacheRate").textContent = cTokBase
     ? fmtPct(c.kv_hit_tokens / cTokBase) : "—";
+  $("vCacheReused").textContent = c.kv_hit_tokens != null
+    ? `${fmtInt(c.kv_hit_tokens)} tok reused` : "";
   const cLookups = (c.hits != null || c.cold_misses != null)
     ? (c.hits || 0) + (c.cold_misses || 0) : null;
   $("sCache").textContent =
-    `engine ${fmtPct(c.hit_rate)} · ${fmtInt(c.hits)}/${fmtInt(cLookups)} lookups · ` +
-    `${fmtInt(c.kv_hit_tokens)} tok reused`;
+    `engine ${fmtPct(c.hit_rate)} · ${fmtInt(c.hits)}/${fmtInt(cLookups)} lookups`;
   const tt = m.ttft_ms || {};
   $("vTtft").textContent = tt.p50 != null ? humanMs(tt.p50) : "—";
   $("sTtft").textContent = "p50 · p95 " + humanMs(tt.p95) +
@@ -474,6 +490,54 @@ function renderCounters(p) {
   ]);
 }
 
+const MEM_BAR_BLUE_KEY = "splashDashMemBarBlue";
+
+function memBarBlue() {
+  try { return localStorage.getItem(MEM_BAR_BLUE_KEY) === "1"; }
+  catch (e) { return false; }
+}
+
+function memBarClass(pressureClass) {
+  return memBarBlue() ? "blue" : pressureClass;
+}
+
+function initMemBarToggle() {
+  const wrap = $("memBarWrap"), bar = $("memBarFill");
+  if (!wrap || !bar) return;
+  const toggle = () => {
+    try { localStorage.setItem(MEM_BAR_BLUE_KEY, memBarBlue() ? "0" : "1"); }
+    catch (e) { /* private mode */ }
+    bar.className = memBarClass(bar.dataset.pressureClass || "");
+  };
+  wrap.addEventListener("click", toggle);
+  wrap.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    toggle();
+  });
+}
+
+function initKvBarToggle() {
+  const wrap = $("kvBarWrap");
+  if (!wrap) return;
+  const key = "splashDashKvBarBlue";
+  const setBlue = (blue) => wrap.setAttribute("aria-pressed", String(blue));
+  try { setBlue(localStorage.getItem(key) === "1"); }
+  catch (e) { /* private mode */ }
+  const toggle = () => {
+    const blue = wrap.getAttribute("aria-pressed") !== "true";
+    setBlue(blue);
+    try { localStorage.setItem(key, blue ? "1" : "0"); }
+    catch (e) { /* private mode */ }
+  };
+  wrap.addEventListener("click", toggle);
+  wrap.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    toggle();
+  });
+}
+
 function renderMemory(p) {
   const a = p.memory_actual || {}, g = p.memory_governor || {}, kv = p_kv(p);
   const cur = a.current_bytes, lim = g.limit_bytes;
@@ -485,7 +549,8 @@ function renderMemory(p) {
     `<b>${pct.toFixed(0)}%</b> &nbsp;·&nbsp; pressure: <span class="pressure ${press}">${press.toUpperCase()}</span>`;
   const fill = $("memBarFill");
   fill.style.width = pct.toFixed(1) + "%";
-  fill.className = cls;
+  fill.dataset.pressureClass = cls;
+  fill.className = memBarClass(cls);
   $("memTag").textContent = `peak ${(a.peak_bytes / GIB).toFixed(1)} GiB`;
 
   // ---- KV pool (schema 6 / Splash 1.2.0, dynamic extents) --------------
@@ -540,6 +605,8 @@ function renderMemory(p) {
   // dropped (t_6ad1b4c7) to free panel space for the SSD tier — the #admT
   // table element is gone from index.html.
   renderSSD(p);
+  renderExperts(p);
+  renderPLE(p);
 }
 
 /* ---------------- SSD spill tier (Splash 1.4.0) ---------------------------
@@ -557,6 +624,33 @@ function ssdEnabled(p) {
   if (!spill || typeof spill !== "object") return false;
   const cap = disk.capacity_bytes || disk.limit_bytes;
   return typeof cap === "number" && Number.isFinite(cap) && cap > 0;
+}
+
+const SSD_BAR_BLUE_KEY = "splashDashSsdBarBlue";
+
+function ssdBarBlue() {
+  try { return localStorage.getItem(SSD_BAR_BLUE_KEY) === "1"; }
+  catch (e) { return false; }
+}
+
+function ssdBarClass(pct) {
+  return ssdBarBlue() ? "" : (pct > 90 ? "bad" : pct > 70 ? "warn" : "");
+}
+
+function initSsdBarToggle() {
+  const wrap = $("ssdBarWrap"), bar = $("ssdBarFill");
+  if (!wrap || !bar) return;
+  const toggle = () => {
+    try { localStorage.setItem(SSD_BAR_BLUE_KEY, ssdBarBlue() ? "0" : "1"); }
+    catch (e) { /* private mode */ }
+    bar.className = ssdBarClass(Number(bar.dataset.pct) || 0);
+  };
+  wrap.addEventListener("click", toggle);
+  wrap.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    toggle();
+  });
 }
 
 function renderSSD(p) {
@@ -589,7 +683,8 @@ function renderSSD(p) {
   const bar = $("ssdBarFill");
   if (bar) {
     bar.style.width = pct.toFixed(1) + "%";
-    bar.className = pct > 90 ? "bad" : pct > 70 ? "warn" : "";
+    bar.dataset.pct = pct.toFixed(1);
+    bar.className = ssdBarClass(pct);
   }
 
   const ms = (spill.restores || {}).ms || {};
@@ -614,6 +709,128 @@ function renderSSD(p) {
   if (issues.length) pairs.push(["tier health", issues.join(" · "), "bad"]);
 
   const tbl = $("ssdT");
+  if (tbl) tbl.innerHTML = rows(pairs);
+}
+
+/* ---------------- Expert tier ----------------------------------------
+ * Routed experts live in a GPU-memory store with a fixed number of slots;
+ * the rest are read from SSD when routed. "resident" fills as experts are
+ * used after a start. Splash reports cumulative routed/read counters since
+ * engine start; "last min" is diffed client-side from successive polls, and
+ * the ring resets when the engine restarts (counters go down). */
+const EXP_RING = [];          // {t, pr, pd, dr, dd, tr, td} cumulative samples
+function expWindow(key) {      // hit ratio over ~60 s for counter pair key
+  if (EXP_RING.length < 2) return null;
+  const now = EXP_RING[EXP_RING.length - 1];
+  const old = EXP_RING.find(s => now.t - s.t <= 65000) || EXP_RING[0];
+  const routed = now[key + "r"] - old[key + "r"];
+  const read = now[key + "d"] - old[key + "d"];
+  return routed > 0 ? Math.max(0, 1 - read / routed) : null;
+}
+function pctOr(x) { return (x == null) ? "—" : (100 * x).toFixed(1) + "%"; }
+
+function renderExperts(p) {
+  const sec = $("expSec");
+  if (!sec) return;
+  const se = p.streamed_experts || {};
+  const st = p.streamed_table || {};
+  const total = se.experts || 0;
+  const barWrap = $("expBarWrap"), tbl0 = $("expT");
+
+  // Ring sample first, so the PLE section's "last min" works even with no expert streaming.
+  const pre = se.prefill || {}, dec = se.decode || {};
+  const tpre = st.prefill || {}, tdec = st.decode || {};
+  const s = {t: Date.now(), pr: pre.routed || 0, pd: pre.read || 0, dr: dec.routed || 0, dd: dec.read || 0,
+             tr: (tdec.unique_rows || 0), td: (tdec.read_rows || 0),
+             ur: (tpre.unique_rows || 0), ud: (tpre.read_rows || 0)};
+  const last = EXP_RING[EXP_RING.length - 1];
+  if (last && (s.pr < last.pr || s.dr < last.dr || s.tr < last.tr || s.ur < last.ur)) EXP_RING.length = 0;   // engine restarted
+  EXP_RING.push(s);
+  while (EXP_RING.length && s.t - EXP_RING[0].t > 120000) EXP_RING.shift();
+
+  if (!total) {
+    // No streamed experts: either every routed expert fits in the resident weights
+    // (e.g. --expert-memory large enough) or the model is dense. One line, no bar/table.
+    const b = (p.memory_plan && p.memory_plan.budget) || {};
+    const w = b.target_weights_bytes;
+    if (w == null && !st.table_bytes) { sec.hidden = true; return; }
+    sec.hidden = false;
+    if (barWrap) barWrap.hidden = true;
+    if (tbl0) tbl0.innerHTML = "";
+    const line = $("expLine");
+    if (line) line.innerHTML = `No expert streaming: all weights resident in memory` +
+      (w != null ? ` (<b>${fmtGiB(w)}</b>)` : "") + ` &nbsp;·&nbsp; 0 expert SSD reads`;
+    return;
+  }
+  sec.hidden = false;
+  if (barWrap) barWrap.hidden = false;
+
+  const slots = se.slots || 0, resident = se.resident || 0;
+  const line = $("expLine");
+  if (line) {
+    line.innerHTML =
+      `In memory <b>${fmtInt(resident)}</b> / ${fmtInt(total)} experts ` +
+      `<b>${(100 * resident / total).toFixed(0)}%</b>` +
+      ` &nbsp;·&nbsp; store ${fmtInt(slots)} slots (${(100 * slots / total).toFixed(0)}%, ${fmtGiB(se.arena_bytes)})` +
+      ` &nbsp;·&nbsp; SSD only ${fmtInt(total - resident)}`;
+  }
+  const bar = $("expBarFill");
+  if (bar) bar.style.width = (100 * resident / total).toFixed(1) + "%";
+
+  const pairs = [
+    ["decode hit rate", `${pctOr(dec.hit_rate)} since start · ${pctOr(expWindow("d"))} last min`],
+    ["prefill hit rate", `${pctOr(pre.hit_rate)} since start · ${pctOr(expWindow("p"))} last min`],
+    ["expert SSD reads", `decode ${fmtGiB(dec.read_bytes)} · prefill ${fmtGiB(pre.read_bytes)} (since start)`],
+  ];
+  // (The PLE / embedding table now has its own section: renderPLE.)
+  if (se.shrinks || se.regrows) pairs.push(["store resizes", `${fmtInt(se.shrinks)} shrinks · ${fmtInt(se.regrows)} regrows`, "warn"]);
+  const tbl = $("expT");
+  if (tbl) tbl.innerHTML = rows(pairs);
+}
+
+/* ---------------- PLE table (per-layer token embeddings) -------------------
+ * Splash streams the PLE table (status.streamed_table, e.g.
+ * per_layer_token_embd.weight, ~28.8 GB) from SSD and keeps hot rows in a cache
+ * sized by --ple-memory. Fill = cached_rows / cache_capacity_rows. Hit rates are
+ * cumulative since engine start; "last min" comes from the shared EXP_RING
+ * (keys t = decode rows, u = prefill rows). Health rows are exception-only. */
+function renderPLE(p) {
+  const sec = $("pleSec");
+  if (!sec) return;
+  const st = p.streamed_table || {};
+  if (!st.table_bytes) { sec.hidden = true; return; }
+  sec.hidden = false;
+
+  const cap = st.cache_capacity_rows || 0, cached = st.cached_rows || 0;
+  const fill = cap > 0 ? Math.min(100, 100 * cached / cap) : 0;
+  const line = $("pleLine");
+  if (line) {
+    line.innerHTML =
+      `Cache <b>${fmtGiB(st.cache_bytes)}</b> of ${fmtGiB(st.table_bytes)} table` +
+      ` &nbsp;·&nbsp; rows <b>${fmtInt(cached)}</b> / ${fmtInt(cap)} <b>${fill.toFixed(0)}%</b>` +
+      (st.table ? ` &nbsp;·&nbsp; <span style="color:var(--dim)">${st.table}</span>` : "");
+  }
+  const bar = $("pleBarFill");
+  if (bar) bar.style.width = fill.toFixed(1) + "%";
+
+  const pre = st.prefill || {}, dec = st.decode || {};
+  const pairs = [
+    ["decode hit rate", `${pctOr(dec.hit_rate)} since start · ${pctOr(expWindow("t"))} last min`],
+    ["prefill hit rate", `${pctOr(pre.hit_rate)} since start · ${pctOr(expWindow("u"))} last min`],
+    ["PLE SSD reads", `${fmtGiB(st.read_bytes)} · decode ${fmtInt(dec.read_rows)} rows · prefill ${fmtInt(pre.read_rows)} rows (since start)`],
+    ["evictions", fmtInt(st.evictions) + (st.evictions ? "" : " (cache never full)")],
+  ];
+  if (st.prefetch_requested_rows) {
+    pairs.push(["prefetch", `${fmtInt(st.prefetch_read_rows)} read of ${fmtInt(st.prefetch_requested_rows)} requested` +
+      (st.prefetch_dropped_rows ? ` · ${fmtInt(st.prefetch_dropped_rows)} dropped` : "")]);
+  }
+  const issues = [];
+  if (st.read_errors) issues.push(`${fmtInt(st.read_errors)} read errors`);
+  if (st.read_retries) issues.push(`${fmtInt(st.read_retries)} read retries`);
+  if (st.poisoned) issues.push("poisoned");
+  if (st.failure) issues.push(`failure: ${st.failure}`);
+  if (issues.length) pairs.push(["table health", issues.join(" · "), "bad"]);
+  const tbl = $("pleT");
   if (tbl) tbl.innerHTML = rows(pairs);
 }
 
@@ -1380,6 +1597,9 @@ function init() {
         }
       }
       setCollapsed(cardId, next);
+      if (cardId === "logwrap" && next) {
+        setLogDocked(false);
+      }
       if (cardId === "logwrap" && !next) expandCard(cardId);
     });
   }
@@ -1458,3 +1678,199 @@ function expandCard(cardId) {
   });
 }
 document.addEventListener("DOMContentLoaded", init);
+
+/* ---------------- resizable panels -----------------------------------------
+ * Four gutters: #gutC between the columns (left column width), #gutL / #gutR
+ * between each column's two cards (top card height), and #gutLog above the
+ * Log stream (height). A drag sets CSS
+ * variables on <html> (defaults in index.html reproduce the original
+ * 11fr/13fr and 1.2:1 / 1.4:1 layout) and saves fractions to localStorage;
+ * the <head> script restores them before first paint. Double-click a gutter
+ * to reset it. Row gutters are inert in Full mode and next to a collapsed
+ * card (CSS pointer-events), and all gutters hide in the one-column layout. */
+const SPLIT_KEY = "splashDashSplits";          // must match index.html head script
+const SPLIT_MIN = 0.2, SPLIT_MAX = 0.8;          // keep every card usable
+const SPLIT_VARS = {
+  cols:  ["--split-cols-l", "--split-cols-r", "fr"],
+  left:  ["--split-l-top", "--split-l-bot", ""],
+  right: ["--split-r-top", "--split-r-bot", ""],
+};
+const LOG_SPLIT_VARS = {log: "--split-log", logLeft: "--split-log-left"};
+
+function loadSplits() {
+  try { return JSON.parse(localStorage.getItem(SPLIT_KEY) || "{}") || {}; }
+  catch (e) { return {}; }
+}
+
+function applySplit(name, frac) {
+  const st = document.documentElement.style;
+  const logVar = LOG_SPLIT_VARS[name];
+  if (logVar) {
+    if (frac == null) st.removeProperty(logVar);
+    else st.setProperty(logVar, (frac * 100).toFixed(2) + "%");
+    return;
+  }
+  const [a, b, unit] = SPLIT_VARS[name];
+  if (frac == null) { st.removeProperty(a); st.removeProperty(b); return; }
+  st.setProperty(a, frac.toFixed(4) + unit);
+  st.setProperty(b, (1 - frac).toFixed(4) + unit);
+}
+
+function saveSplit(name, frac) {
+  const s = loadSplits();
+  if (frac == null) delete s[name]; else s[name] = Math.round(frac * 10000) / 10000;
+  try { localStorage.setItem(SPLIT_KEY, JSON.stringify(s)); } catch (e) { /* private mode */ }
+}
+
+function initSplitters() {
+  document.querySelectorAll(".gutter[data-split]").forEach((g) => {
+    const name = g.dataset.split;
+    const vertical = name === "cols";
+    const log = name === "log";
+    const splitName = () => log && g.parentElement.id === "leftCol" ? "logLeft" : name;
+    g.addEventListener("dblclick", () => {
+      const key = splitName();
+      applySplit(key, null);
+      saveSplit(key, null);
+    });
+    g.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      // The two things being split: the columns of .main, or the two cards
+      // of this gutter's column (its previous/next sibling panels).
+      const key = splitName();
+      const box = vertical || log ? g.parentElement.getBoundingClientRect() : null;
+      const a = vertical || log ? null : g.previousElementSibling.getBoundingClientRect();
+      const b = vertical ? null : g.nextElementSibling.getBoundingClientRect();
+      ev.preventDefault();
+      g.setPointerCapture(ev.pointerId);
+      g.classList.add("drag");
+      document.documentElement.classList.add("splitting", vertical ? "split-v" : "split-h");
+      let frac = null;
+      const move = (e) => {
+        if (e.pointerId !== ev.pointerId) return;
+        if (vertical) {
+          const usable = box.width - g.offsetWidth;
+          frac = (e.clientX - box.left - g.offsetWidth / 2) / usable;
+        } else if (log) {
+          frac = (b.height - (e.clientY - ev.clientY)) / box.height;
+        } else {
+          frac = (e.clientY - a.top - g.offsetHeight / 2) / (a.height + b.height);
+        }
+        frac = Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, frac));
+        applySplit(key, frac);
+      };
+      const up = (e) => {
+        if (e.type !== "blur" && e.pointerId !== ev.pointerId) return;
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        window.removeEventListener("pointercancel", up);
+        window.removeEventListener("blur", up);
+        g.classList.remove("drag");
+        document.documentElement.classList.remove("splitting", "split-v", "split-h");
+        if (frac != null) saveSplit(key, frac);
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", up);
+      window.addEventListener("blur", up);
+    });
+  });
+}
+document.addEventListener("DOMContentLoaded", initSplitters);
+document.addEventListener("DOMContentLoaded", () => {
+  const btn = $("logDockBtn");
+  if (btn) btn.addEventListener("click", expandLogLeft);
+});
+
+/* ---------------- dashboard repo link + update indicator ------------------
+ * GET /api/version: the backend's cached check of this checkout against its
+ * git origin (read-only fetch at startup and every 6 h). The GitHub glyph
+ * links to the repo; when the checkout is behind, it turns amber with a
+ * badge and links to the compare view. "Install update" appears only when
+ * the backend says the update is installable AND this page was opened on the
+ * dashboard's own machine (the backend enforces both). */
+const UPD_POLL_MS = 30 * 60 * 1000;
+
+async function fetchVersion(refresh) {
+  const r = await fetch("/api/version" + (refresh ? "?refresh=1" : ""), {cache: "no-store"});
+  return r.json();
+}
+
+function renderVersion(v) {
+  const a = $("repoLink"), badge = $("updBadge"), btn = $("updInstall");
+  if (!a) return;
+  const url = v.repo_url || a.href;
+  const at = v.local_short ? ` @ ${v.local_short}${v.dirty ? " (local changes)" : ""}` : "";
+  const proj = $("hProject");
+  if (proj) {
+    // Project name from the repo URL, so a fork or rename shows its own name.
+    proj.textContent = (url.split("/").filter(Boolean).pop() || "splash-dashboard");
+    proj.title = `dashboard ${proj.textContent}${at}` +
+      (v.branch && v.default_branch && v.branch !== v.default_branch ? ` on branch ${v.branch}` : "");
+  }
+  a.classList.toggle("upd", v.state === "update" || v.state === "diverged");
+  badge.hidden = true;
+  btn.hidden = true;
+  if (v.state === "update" || v.state === "diverged") {
+    a.href = v.compare_url || url;
+    badge.textContent = v.state === "update" ? `update · ${v.behind}` : "diverged";
+    badge.hidden = false;
+    const how = v.can_install
+      ? "Use Install update, or run:"
+      : "To install" + ((v.not_installable || []).length ? ` (${v.not_installable.join("; ")})` : "") + ", run:";
+    a.title = `splash-dashboard${at}: ${v.behind} new commit${v.behind === 1 ? "" : "s"} on ` +
+      `${v.default_branch} (${v.local_short} → ${v.remote_short}). Click to see what changed.\n` +
+      `${how}\n${v.install_cmd}`;
+    btn.hidden = !(v.can_install && v.local_request);
+  } else {
+    a.href = url;
+    const note = {current: "up to date", ahead: `ahead of ${v.default_branch || "origin"}`,
+                  disabled: "update check off", unknown: v.reason || "update status unknown"}[v.state] || "";
+    a.title = `splash-dashboard on GitHub${at}${note ? " · " + note : ""}`;
+  }
+}
+
+async function installUpdate() {
+  const btn = $("updInstall");
+  let v;
+  try { v = await fetchVersion(true); } catch (e) { return; }
+  if (!v.can_install) { renderVersion(v); return; }
+  if (!window.confirm(`Install ${v.behind} new commit${v.behind === 1 ? "" : "s"} ` +
+                      `(${v.local_short} → ${v.remote_short}) and restart the dashboard?`)) return;
+  btn.disabled = true;
+  btn.textContent = "Installing…";
+  try {
+    const r = await fetch("/api/update/install", {method: "POST", headers: {"X-Splash-Dash": "install"}});
+    const res = await r.json();
+    if (!res.ok) throw new Error(res.detail || "install failed");
+    btn.textContent = "Restarting…";
+    const target = res.installed;
+    for (let i = 0; i < 30; i++) {        // wait for the restarted backend
+      await new Promise((ok) => setTimeout(ok, 1000));
+      try {
+        const nv = await fetchVersion(false);
+        if (nv.local_short === target) { location.reload(); return; }
+      } catch (e) { /* backend still restarting */ }
+    }
+    btn.textContent = "Installed — reload";
+    btn.disabled = false;
+    btn.onclick = () => location.reload();
+  } catch (e) {
+    btn.textContent = "Install failed";
+    btn.title = String(e.message || e);
+    btn.disabled = false;
+  }
+}
+
+function initVersion() {
+  const btn = $("updInstall");
+  if (btn) btn.addEventListener("click", installUpdate);
+  const tick = () => fetchVersion(false).then(renderVersion).catch(() => {});
+  tick();
+  setTimeout(tick, 15000);                // the backend's first check lands ~5-10 s after start
+  setInterval(tick, UPD_POLL_MS);
+}
+document.addEventListener("DOMContentLoaded", initVersion);
+document.addEventListener("DOMContentLoaded", initSsdBarToggle);
+document.addEventListener("DOMContentLoaded", initMemBarToggle);
+document.addEventListener("DOMContentLoaded", initKvBarToggle);
