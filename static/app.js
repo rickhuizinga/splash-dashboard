@@ -72,6 +72,12 @@ function collapseMap() {
   return m;
 }
 function saveCollapse(m) { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(m)); }
+function expandLogLeft() {
+  S._collapseGuardAt = Date.now();
+  setLogDocked(true);
+  setCollapsed("logwrap", false);
+  expandCard("logwrap");
+}
 function isCollapsed(cardId) { return document.documentElement.classList.contains("col-" + cardId); }
 function setCollapsed(cardId, col) {
   // The `col-<cardId>` class on <html> is the SOLE state the CSS reads
@@ -86,6 +92,13 @@ function setCollapsed(cardId, col) {
   const m = collapseMap();
   if (col) m[cardId] = true; else delete m[cardId];
   saveCollapse(m);
+}
+
+function setLogDocked(docked) {
+  const gutter = $("gutLog");
+  const container = docked ? $("leftCol") : $("leftCol").parentElement;
+  if (gutter.parentElement !== container) container.append(gutter, $("logwrap"));
+  document.documentElement.classList.toggle("log-left", docked);
 }
 
 const S = {
@@ -313,7 +326,7 @@ function renderHeader(p) {
     ? "v" + String(p.engine_version).replace(/^v/i, "")
     : (b ? b.slice(0, 8) : "—");
   if (b) $("hVersion").title = "build " + b.slice(0, 8);
-  $("hCtx").textContent = "context " + fmtInt(p.maximum_context_tokens) + " tokens";
+  $("hCtx").textContent = "Context window " + fmtInt(p.maximum_context_tokens) + " tokens";
   // uptime ticks every second
   tickUptime();
   // device line
@@ -322,7 +335,7 @@ function renderHeader(p) {
   if (d && d.device_name) dev.push(d.device_name);
   if (d && d.gpu_core_count != null) dev.push(d.gpu_core_count + " GPU cores");
   if (d && d.macos_version) dev.push("macOS " + shortMacos(d.macos_version));
-  $("devline").textContent = dev.join(" · ");
+  $("devSpec").textContent = dev.join(" · ");
 }
 
 let _upTimer = null;
@@ -372,13 +385,14 @@ function renderKpis(p) {
   // visible. (Rick, 2026-11-28.)
   const cTokBase = (c.kv_hit_tokens != null && m.prefill_input_tokens != null)
     ? c.kv_hit_tokens + m.prefill_input_tokens : null;
-  $("vCache").textContent = cTokBase
+  $("vCacheRate").textContent = cTokBase
     ? fmtPct(c.kv_hit_tokens / cTokBase) : "—";
+  $("vCacheReused").textContent = c.kv_hit_tokens != null
+    ? `${fmtInt(c.kv_hit_tokens)} tok reused` : "";
   const cLookups = (c.hits != null || c.cold_misses != null)
     ? (c.hits || 0) + (c.cold_misses || 0) : null;
   $("sCache").textContent =
-    `engine ${fmtPct(c.hit_rate)} · ${fmtInt(c.hits)}/${fmtInt(cLookups)} lookups · ` +
-    `${fmtInt(c.kv_hit_tokens)} tok reused`;
+    `engine ${fmtPct(c.hit_rate)} · ${fmtInt(c.hits)}/${fmtInt(cLookups)} lookups`;
   const tt = m.ttft_ms || {};
   $("vTtft").textContent = tt.p50 != null ? humanMs(tt.p50) : "—";
   $("sTtft").textContent = "p50 · p95 " + humanMs(tt.p95) +
@@ -476,6 +490,54 @@ function renderCounters(p) {
   ]);
 }
 
+const MEM_BAR_BLUE_KEY = "splashDashMemBarBlue";
+
+function memBarBlue() {
+  try { return localStorage.getItem(MEM_BAR_BLUE_KEY) === "1"; }
+  catch (e) { return false; }
+}
+
+function memBarClass(pressureClass) {
+  return memBarBlue() ? "blue" : pressureClass;
+}
+
+function initMemBarToggle() {
+  const wrap = $("memBarWrap"), bar = $("memBarFill");
+  if (!wrap || !bar) return;
+  const toggle = () => {
+    try { localStorage.setItem(MEM_BAR_BLUE_KEY, memBarBlue() ? "0" : "1"); }
+    catch (e) { /* private mode */ }
+    bar.className = memBarClass(bar.dataset.pressureClass || "");
+  };
+  wrap.addEventListener("click", toggle);
+  wrap.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    toggle();
+  });
+}
+
+function initKvBarToggle() {
+  const wrap = $("kvBarWrap");
+  if (!wrap) return;
+  const key = "splashDashKvBarBlue";
+  const setBlue = (blue) => wrap.setAttribute("aria-pressed", String(blue));
+  try { setBlue(localStorage.getItem(key) === "1"); }
+  catch (e) { /* private mode */ }
+  const toggle = () => {
+    const blue = wrap.getAttribute("aria-pressed") !== "true";
+    setBlue(blue);
+    try { localStorage.setItem(key, blue ? "1" : "0"); }
+    catch (e) { /* private mode */ }
+  };
+  wrap.addEventListener("click", toggle);
+  wrap.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    toggle();
+  });
+}
+
 function renderMemory(p) {
   const a = p.memory_actual || {}, g = p.memory_governor || {}, kv = p_kv(p);
   const cur = a.current_bytes, lim = g.limit_bytes;
@@ -487,7 +549,8 @@ function renderMemory(p) {
     `<b>${pct.toFixed(0)}%</b> &nbsp;·&nbsp; pressure: <span class="pressure ${press}">${press.toUpperCase()}</span>`;
   const fill = $("memBarFill");
   fill.style.width = pct.toFixed(1) + "%";
-  fill.className = cls;
+  fill.dataset.pressureClass = cls;
+  fill.className = memBarClass(cls);
   $("memTag").textContent = `peak ${(a.peak_bytes / GIB).toFixed(1)} GiB`;
 
   // ---- KV pool (schema 6 / Splash 1.2.0, dynamic extents) --------------
@@ -563,6 +626,33 @@ function ssdEnabled(p) {
   return typeof cap === "number" && Number.isFinite(cap) && cap > 0;
 }
 
+const SSD_BAR_BLUE_KEY = "splashDashSsdBarBlue";
+
+function ssdBarBlue() {
+  try { return localStorage.getItem(SSD_BAR_BLUE_KEY) === "1"; }
+  catch (e) { return false; }
+}
+
+function ssdBarClass(pct) {
+  return ssdBarBlue() ? "" : (pct > 90 ? "bad" : pct > 70 ? "warn" : "");
+}
+
+function initSsdBarToggle() {
+  const wrap = $("ssdBarWrap"), bar = $("ssdBarFill");
+  if (!wrap || !bar) return;
+  const toggle = () => {
+    try { localStorage.setItem(SSD_BAR_BLUE_KEY, ssdBarBlue() ? "0" : "1"); }
+    catch (e) { /* private mode */ }
+    bar.className = ssdBarClass(Number(bar.dataset.pct) || 0);
+  };
+  wrap.addEventListener("click", toggle);
+  wrap.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    toggle();
+  });
+}
+
 function renderSSD(p) {
   const sec = $("ssdSec"), off = $("ssdOff");
   if (!sec || !off) return;                       // panel not present
@@ -593,7 +683,8 @@ function renderSSD(p) {
   const bar = $("ssdBarFill");
   if (bar) {
     bar.style.width = pct.toFixed(1) + "%";
-    bar.className = pct > 90 ? "bad" : pct > 70 ? "warn" : "";
+    bar.dataset.pct = pct.toFixed(1);
+    bar.className = ssdBarClass(pct);
   }
 
   const ms = (spill.restores || {}).ms || {};
@@ -1506,6 +1597,9 @@ function init() {
         }
       }
       setCollapsed(cardId, next);
+      if (cardId === "logwrap" && next) {
+        setLogDocked(false);
+      }
       if (cardId === "logwrap" && !next) expandCard(cardId);
     });
   }
@@ -1586,8 +1680,9 @@ function expandCard(cardId) {
 document.addEventListener("DOMContentLoaded", init);
 
 /* ---------------- resizable panels -----------------------------------------
- * Three gutters: #gutC between the columns (left column width), #gutL / #gutR
- * between each column's two cards (top card height). A drag sets CSS
+ * Four gutters: #gutC between the columns (left column width), #gutL / #gutR
+ * between each column's two cards (top card height), and #gutLog above the
+ * Log stream (height). A drag sets CSS
  * variables on <html> (defaults in index.html reproduce the original
  * 11fr/13fr and 1.2:1 / 1.4:1 layout) and saves fractions to localStorage;
  * the <head> script restores them before first paint. Double-click a gutter
@@ -1600,6 +1695,7 @@ const SPLIT_VARS = {
   left:  ["--split-l-top", "--split-l-bot", ""],
   right: ["--split-r-top", "--split-r-bot", ""],
 };
+const LOG_SPLIT_VARS = {log: "--split-log", logLeft: "--split-log-left"};
 
 function loadSplits() {
   try { return JSON.parse(localStorage.getItem(SPLIT_KEY) || "{}") || {}; }
@@ -1607,8 +1703,14 @@ function loadSplits() {
 }
 
 function applySplit(name, frac) {
-  const [a, b, unit] = SPLIT_VARS[name];
   const st = document.documentElement.style;
+  const logVar = LOG_SPLIT_VARS[name];
+  if (logVar) {
+    if (frac == null) st.removeProperty(logVar);
+    else st.setProperty(logVar, (frac * 100).toFixed(2) + "%");
+    return;
+  }
+  const [a, b, unit] = SPLIT_VARS[name];
   if (frac == null) { st.removeProperty(a); st.removeProperty(b); return; }
   st.setProperty(a, frac.toFixed(4) + unit);
   st.setProperty(b, (1 - frac).toFixed(4) + unit);
@@ -1624,13 +1726,20 @@ function initSplitters() {
   document.querySelectorAll(".gutter[data-split]").forEach((g) => {
     const name = g.dataset.split;
     const vertical = name === "cols";
-    g.addEventListener("dblclick", () => { applySplit(name, null); saveSplit(name, null); });
+    const log = name === "log";
+    const splitName = () => log && g.parentElement.id === "leftCol" ? "logLeft" : name;
+    g.addEventListener("dblclick", () => {
+      const key = splitName();
+      applySplit(key, null);
+      saveSplit(key, null);
+    });
     g.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
       // The two things being split: the columns of .main, or the two cards
       // of this gutter's column (its previous/next sibling panels).
-      const box = vertical ? g.parentElement.getBoundingClientRect() : null;
-      const a = vertical ? null : g.previousElementSibling.getBoundingClientRect();
+      const key = splitName();
+      const box = vertical || log ? g.parentElement.getBoundingClientRect() : null;
+      const a = vertical || log ? null : g.previousElementSibling.getBoundingClientRect();
       const b = vertical ? null : g.nextElementSibling.getBoundingClientRect();
       ev.preventDefault();
       g.setPointerCapture(ev.pointerId);
@@ -1638,30 +1747,40 @@ function initSplitters() {
       document.documentElement.classList.add("splitting", vertical ? "split-v" : "split-h");
       let frac = null;
       const move = (e) => {
+        if (e.pointerId !== ev.pointerId) return;
         if (vertical) {
           const usable = box.width - g.offsetWidth;
           frac = (e.clientX - box.left - g.offsetWidth / 2) / usable;
+        } else if (log) {
+          frac = (b.height - (e.clientY - ev.clientY)) / box.height;
         } else {
           frac = (e.clientY - a.top - g.offsetHeight / 2) / (a.height + b.height);
         }
         frac = Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, frac));
-        applySplit(name, frac);
+        applySplit(key, frac);
       };
-      const up = () => {
-        g.removeEventListener("pointermove", move);
-        g.removeEventListener("pointerup", up);
-        g.removeEventListener("pointercancel", up);
+      const up = (e) => {
+        if (e.type !== "blur" && e.pointerId !== ev.pointerId) return;
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        window.removeEventListener("pointercancel", up);
+        window.removeEventListener("blur", up);
         g.classList.remove("drag");
         document.documentElement.classList.remove("splitting", "split-v", "split-h");
-        if (frac != null) saveSplit(name, frac);
+        if (frac != null) saveSplit(key, frac);
       };
-      g.addEventListener("pointermove", move);
-      g.addEventListener("pointerup", up);
-      g.addEventListener("pointercancel", up);
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", up);
+      window.addEventListener("blur", up);
     });
   });
 }
 document.addEventListener("DOMContentLoaded", initSplitters);
+document.addEventListener("DOMContentLoaded", () => {
+  const btn = $("logDockBtn");
+  if (btn) btn.addEventListener("click", expandLogLeft);
+});
 
 /* ---------------- dashboard repo link + update indicator ------------------
  * GET /api/version: the backend's cached check of this checkout against its
@@ -1752,3 +1871,6 @@ function initVersion() {
   setInterval(tick, UPD_POLL_MS);
 }
 document.addEventListener("DOMContentLoaded", initVersion);
+document.addEventListener("DOMContentLoaded", initSsdBarToggle);
+document.addEventListener("DOMContentLoaded", initMemBarToggle);
+document.addEventListener("DOMContentLoaded", initKvBarToggle);
