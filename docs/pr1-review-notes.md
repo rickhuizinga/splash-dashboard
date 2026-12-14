@@ -13,7 +13,7 @@
 | Lane | Card | Verdict | Status |
 |------|------|---------|--------|
 | Security investigation | t_d9c55022 (kai) | Mergeable, no blocking findings | **Approved** (Rick, 2026-12-14; spot-verified by Honu) |
-| Code review | t_ab13da36 (kai) | Merge-after-fixes — 0 critical, 3 warnings, 10 suggestions | Parked in review — **awaiting Rick** |
+| Code review | t_ab13da36 (kai) | Merge-after-fixes — 0 critical, 3 warnings, 10 suggestions | **Spot-verified by Honu 2026-12-14** (all warnings + preservation claims hold) — awaiting Rick's approval |
 | QA verification | t_5359ff7e (puka) | — | Released by security approval; pending dispatch |
 
 Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` (attachment, t_ab13da36).
@@ -27,7 +27,7 @@ Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` 
 | # | Item | Location | Source | Status |
 |---|------|----------|--------|--------|
 | F1 | Unescaped `innerHTML` sinks: `${st.table}` and `failure: ${st.failure}` interpolated raw into the PLE panel | static/app.js:811, 831 | Security C2 **and** code S6 — two independent passes flagged the same sinks (corroborated). 2-line `esc()` fix | OPEN |
-| F2 | `under_launchd()` heuristic weaker than documented: `XPC_SERVICE_NAME` is inherited by *any* descendant of any launchd job, so a non-launchd process passes the gate. Demonstrated live during review (shell under Hermes gateway passed, ppid≠1). Worst case: in-place update exits and nothing restarts → dead dashboard. Note the repo's own plist runs `/bin/bash -lc`, so even the intended setup has the python process as a grandchild — `os.getppid()==1` won't do; walk the ancestor chain or use `launchctl procinfo`, or at minimum fix the documented guarantee | dash.py:509-512 | Code W1 | OPEN |
+| F2 | `under_launchd()` heuristic weaker than documented: `XPC_SERVICE_NAME` is inherited by *any* descendant of any launchd job, so a non-launchd process passes the gate. Demonstrated live during review (shell under Hermes gateway passed, ppid≠1). Worst case: in-place update exits and nothing restarts → dead dashboard. Note the repo's own plist runs `/bin/bash -lc`, so even the intended setup has the python process as a grandchild — `os.getppid()==1` won't do; walk the ancestor chain or use `launchctl procinfo`, or at minimum fix the documented guarantee. *Honu re-probe 2026-12-14: on this host the heuristic is unreliable in BOTH directions — a descendant shell carried `XPC_SERVICE_NAME=ai.hermes.gateway` (false-positive direction, the dangerous one Kai demonstrated), while another probe process saw `'0'` despite an ancestor chain reaching launchd (false-negative direction — fails safe, install refused). W1 stands as written.* | dash.py:509-512 | Code W1 | OPEN |
 | F3 | `GET /api/version` read path blocks on the update-check lock for the whole network check: measured 1.09 s on a good network, worst case ~90 s on a dead origin — and the first forced background check lands ~5 s after startup, exactly when the page opens | dash.py:522-534 | Code W2 | OPEN |
 | F4 | Missing/malformed `--engine-record` misreported as "engine unreachable: FileNotFoundError/JSONDecodeError/KeyError" — wrong component, no path hint | dash.py:388-394, 420-430 | Code W3 | OPEN |
 | F5 | Self-update feature undocumented: UI button, both endpoints, and the 6 h background fetch appear nowhere in README | README.md | Security rec 3 | OPEN |
@@ -76,3 +76,4 @@ Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` 
 
 - **2026-12-12** — Rick commissions the review chain (t_ab13da36 code, t_d9c55022 security, t_5359ff7e QA; all priority 0; QA parent-gated behind security).
 - **2026-12-14** — Rick approves the security card. Decision: **no response to DanGTG yet** — all lanes report into this doc; consolidated review goes to the PR only when every lane has landed. QA card released.
+- **2026-12-14** — Honu spot-verifies the code review card at PR head `da830871`: W1/W2/W3 confirmed at source (lock held across the network check; record errors surfaced as "engine unreachable: <ExcType>"; launchd heuristic env-based), S4/S5/S7 confirmed (11fr/13fr comment vs 1:2 CSS defaults; dead `#kpiFoot` rule; README bind claim vs `BIND_HOST="127.0.0.1"`), preservation of 9d8f91a/7220696/4628347 confirmed (isAtNewest×13, token-weighted headline intact + reused-tok span, engine version/schema grouped under "Splash Engine"), pull target provably the literal `origin` only. Verdict merge-after-fixes stands. Awaiting Rick's approval.
