@@ -1,0 +1,78 @@
+# PR #1 Review Ledger — rickhuizinga/splash-dashboard
+
+**PR:** #1 "Add oMLX support, expert metrics, and a dockable dashboard layout"
+**Author:** DanGTG — stranger to the repo (fork, 1 follower, no prior commits), AI-assisted per PR body (Claude/Codex credits). Treated as untrusted third-party code.
+**Head/Base:** `da830871` (branch `dashboard-polish-upstream`) → `main` @ `72206965`. 11 commits, 6 files, +936/−62. Mergeable, no conflicts. **No CI on the repo** — every "verified" claim in the PR is the author's own.
+
+**Decision rule (Rick, 2026-12-14):** no response to DanGTG yet. All lanes report into this doc first; one consolidated review goes to the PR when every lane has landed.
+
+---
+
+## Lane status
+
+| Lane | Card | Verdict | Status |
+|------|------|---------|--------|
+| Security investigation | t_d9c55022 (kai) | Mergeable, no blocking findings | **Approved** (Rick, 2026-12-14; spot-verified by Honu) |
+| Code review | t_ab13da36 (kai) | Merge-after-fixes — 0 critical, 3 warnings, 10 suggestions | Parked in review — **awaiting Rick** |
+| QA verification | t_5359ff7e (puka) | — | Released by security approval; pending dispatch |
+
+Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` (attachment, t_ab13da36).
+
+---
+
+## Findings register
+
+### Pre-merge fixes
+
+| # | Item | Location | Source | Status |
+|---|------|----------|--------|--------|
+| F1 | Unescaped `innerHTML` sinks: `${st.table}` and `failure: ${st.failure}` interpolated raw into the PLE panel | static/app.js:811, 831 | Security C2 **and** code S6 — two independent passes flagged the same sinks (corroborated). 2-line `esc()` fix | OPEN |
+| F2 | `under_launchd()` heuristic weaker than documented: `XPC_SERVICE_NAME` is inherited by *any* descendant of any launchd job, so a non-launchd process passes the gate. Demonstrated live during review (shell under Hermes gateway passed, ppid≠1). Worst case: in-place update exits and nothing restarts → dead dashboard. Note the repo's own plist runs `/bin/bash -lc`, so even the intended setup has the python process as a grandchild — `os.getppid()==1` won't do; walk the ancestor chain or use `launchctl procinfo`, or at minimum fix the documented guarantee | dash.py:509-512 | Code W1 | OPEN |
+| F3 | `GET /api/version` read path blocks on the update-check lock for the whole network check: measured 1.09 s on a good network, worst case ~90 s on a dead origin — and the first forced background check lands ~5 s after startup, exactly when the page opens | dash.py:522-534 | Code W2 | OPEN |
+| F4 | Missing/malformed `--engine-record` misreported as "engine unreachable: FileNotFoundError/JSONDecodeError/KeyError" — wrong component, no path hint | dash.py:388-394, 420-430 | Code W3 | OPEN |
+| F5 | Self-update feature undocumented: UI button, both endpoints, and the 6 h background fetch appear nowhere in README | README.md | Security rec 3 | OPEN |
+| F6 | README bind claim is wrong: says "binds all interfaces on :8280 by default", code default is loopback (`BIND_HOST = "127.0.0.1"`). Matters because the *production deployment* really does bind 0.0.0.0 (see H1) — docs should say the true thing | README.md:21-23 | Code S7 | OPEN |
+
+### Document / harden (non-blocking)
+
+| # | Item | Location | Source | Status |
+|---|------|----------|--------|--------|
+| D1 | Record-file `port` field decides where the Bearer key is sent (any loopback port; demonstrated with a throwaway key). By design, bounded by same-user 0600 file trust — document it or validate/clamp the port | docs/omlx.md + dash.py:393 | Security C1 | OPEN |
+| D2 | `install()` starts the 1 s exit timer before the response is flushed — fragile ordering; schedule the timer in `do_POST` after `_send_json` | dash.py:584-592, 684-688 | Code S1 | OPEN |
+| D3 | Background update loop has no try/except — any unexpected exception kills the daemon thread silently and update checks stop forever | dash.py:598-603 | Code S2 | OPEN |
+| D4 | Restore the "key not set" diagnostic: with key unset + key-requiring engine, the banner says "the engine rejected the dashboard's key" although no key was sent. `code: "auth"` still emitted (README accurate), so diagnostics-only — append the note when `API_KEY` empty and no record configured | dash.py fetch path, app.js:245-247 | Code S3 | OPEN |
+| D5 | Layout comment claims CSS defaults reproduce "11fr/13fr"; actual defaults are 33.33/66.67 (1:2). Fix comment or CSS | app.js:1686-1687, index.html:81 | Code S4 | OPEN |
+| D6 | Dead CSS: `#kpiFoot` rule (element removed by this PR) | index.html:73 | Code S5 | OPEN |
+| D7 | `_repo_url()` fallback is display-only and can desync from a non-GitHub origin (compare_url links to rickhuizinga's repo); `install_cmd` exposes the absolute checkout path to the browser | dash.py:514-520 | Code S8 | OPEN |
+| D8 | Log *docked* position is session-only (heights persist, dock state doesn't) — document the intent or persist it | app.js | Code S9 | OPEN |
+| D9 | oMLX wrapper robustness: `printf '{"port": %s, "key": "%s", …}'` produces invalid JSON if a key contains `"` or `\` (theoretical — current oMLX keys are hex); port detection misses `--port=<n>` form | docs/omlx.md:31-46 | Code S10 **and** security §3 note (corroborated) | OPEN |
+
+### Follow-up material (not PR-blocking)
+
+| # | Item | Source | Status |
+|---|------|--------|--------|
+| H1 | **Pre-existing host exposure (confirmed live):** production dash binds `0.0.0.0:8280` (PID 61907, `*:8280` LISTEN) with unauthenticated `/api/status`, `/api/log` (full engine log stream), `/api/version` — LAN-reachable. Not PR-introduced, but it is what makes F1 reachable from beyond the box and why the install endpoint's loopback gate matters. Candidate: loopback bind or trivial auth token | Security §8 (Honu confirmed live) | OPEN — decide whether to cut a hardening card |
+| H2 | Self-update hardening card: F2 + F3 + D2 + D3 + `UpdateChecker` unit tests (the only component with real logic worth testing) | Code split rec 1 | OPEN |
+| H3 | oMLX real-world verification: the oMLX path can't be tested on this host (author claims oMLX 0.8.3 + Splash 1.7.2 — unverifiable, no CI). Wrapper is not installed here (`~/.omlx/run` absent) | Code split rec 2 | OPEN |
+| H4 | Minimal CI for the repo: byte-compile + start dash.py against a fixture + a handful of HTTP assertions | Code split rec 4 | OPEN |
+
+---
+
+## Verified clean (both lanes, static + dynamic)
+
+- **No telemetry** anywhere — no analytics, beacons, external scripts, CDNs, third-party calls.
+- **Outbound = exactly one new category:** git against the checkout's own origin, default branch only; the PR branch is never reachable by any code path. Pull target provably cannot be redirected (remote is the literal `origin` resolved from the checkout's config; list-argument subprocesses, no shell).
+- **API key never leaks:** zero key material in browser responses, stderr, or git args (dynamic, 3 runs); sent only as Bearer to the loopback engine; record mode hardcodes host to `127.0.0.1`; static serving is three fixed routes (no traversal); oMLX wrapper's umask-077 + atomic-mv claims verified.
+- **Install gates verified live:** OPTIONS → 501 with no CORS headers (cross-origin trigger blocked), POST without header → 403, disabled → 409 (no pull executed), race → 409 on `index.lock`.
+- **Auth-state change is diagnostics-only:** `code: "auth"` still emitted for 401/403, README failure-mode section still accurate. *(Correction of record: the orchestrator's 2026-12-12 brief feared a failure-mode regression here; Kai's deeper review showed the banner path survives — only the "key not set" detail is lost, tracked as D4.)*
+- **Layout rework preserves the three recent main-branch commits** (verified in a real browser): 9d8f91a auto-follow pinning intact (dock reflow can't misread as user scroll), 7220696 token-weighted headline preserved (+ "N tok reused" span added), 4628347 header engine version preserved and regrouped. Zero console errors on a fully populated payload; mobile 390 px clean, no overflow; drag/persist/dock all work; stdlib-only constraint preserved.
+
+## Verdicts of record
+
+- **Security (t_d9c55022):** mergeable, no blocking findings; F1/D1 recommended pre-merge. Approved by Rick 2026-12-14.
+- **Code review (t_ab13da36):** merge-after-fixes — F2/F3/F4 required before merge; F5/F6 and the one-line D4/D5 worth doing in the same round; rest can follow. Keep the PR whole (features interleaved across 3 files; commits already cleanly grouped); split the *follow-ups* into cards (H2–H4). Awaiting Rick's review.
+
+## Decision log
+
+- **2026-12-12** — Rick commissions the review chain (t_ab13da36 code, t_d9c55022 security, t_5359ff7e QA; all priority 0; QA parent-gated behind security).
+- **2026-12-14** — Rick approves the security card. Decision: **no response to DanGTG yet** — all lanes report into this doc; consolidated review goes to the PR only when every lane has landed. QA card released.
