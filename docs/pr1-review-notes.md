@@ -13,7 +13,7 @@
 | Lane | Card | Verdict | Status |
 |------|------|---------|--------|
 | Security investigation | t_d9c55022 (kai) | Mergeable, no blocking findings | **Approved** (Rick, 2026-12-14; spot-verified by Honu) |
-| Code review | t_ab13da36 (kai) | Merge-after-fixes — 0 critical, 3 warnings, 10 suggestions | **Spot-verified by Honu 2026-12-14** (all warnings + preservation claims hold) — awaiting Rick's approval |
+| Code review | t_ab13da36 (kai) | Merge-after-fixes — 0 critical, 3 warnings, 10 suggestions | **Approved** (Rick, 2026-12-14; spot-verified by Honu — all warnings + preservation claims hold) |
 | QA verification | t_5359ff7e (puka) | — | Released by security approval; pending dispatch |
 
 Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` (attachment, t_ab13da36).
@@ -55,6 +55,7 @@ Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` 
 | H2 | Self-update hardening card: F2 + F3 + D2 + D3 + `UpdateChecker` unit tests (the only component with real logic worth testing) | Code split rec 1 | OPEN |
 | H3 | oMLX real-world verification: the oMLX path can't be tested on this host (author claims oMLX 0.8.3 + Splash 1.7.2 — unverifiable, no CI). Wrapper is not installed here (`~/.omlx/run` absent) | Code split rec 2 | OPEN |
 | H4 | Minimal CI for the repo: byte-compile + start dash.py against a fixture + a handful of HTTP assertions | Code split rec 4 | OPEN |
+| H5 | Layout/metrics cosmetics follow-up card: D5 + D6 + D8 — low priority, rides along on whatever touches the UI next (S6/F1 already tracked pre-merge) | Code split rec 3 | OPEN |
 
 ---
 
@@ -70,10 +71,11 @@ Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` 
 ## Verdicts of record
 
 - **Security (t_d9c55022):** mergeable, no blocking findings; F1/D1 recommended pre-merge. Approved by Rick 2026-12-14.
-- **Code review (t_ab13da36):** merge-after-fixes — F2/F3/F4 required before merge; F5/F6 and the one-line D4/D5 worth doing in the same round; rest can follow. Keep the PR whole (features interleaved across 3 files; commits already cleanly grouped); split the *follow-ups* into cards (H2–H4). Awaiting Rick's review.
+- **Code review (t_ab13da36):** merge-after-fixes — F2/F3/F4 required before merge; F5/F6 and the one-line D4/D5 worth doing in the same round; rest can follow. Keep the PR whole (features interleaved across 3 files; commits already cleanly grouped); split the *follow-ups* into cards (H2–H5). **Approved by Rick 2026-12-14.**
 
 ## Decision log
 
 - **2026-12-12** — Rick commissions the review chain (t_ab13da36 code, t_d9c55022 security, t_5359ff7e QA; all priority 0; QA parent-gated behind security).
 - **2026-12-14** — Rick approves the security card. Decision: **no response to DanGTG yet** — all lanes report into this doc; consolidated review goes to the PR only when every lane has landed. QA card released.
 - **2026-12-14** — Honu spot-verifies the code review card at PR head `da830871`: W1/W2/W3 confirmed at source (lock held across the network check; record errors surfaced as "engine unreachable: <ExcType>"; launchd heuristic env-based), S4/S5/S7 confirmed (11fr/13fr comment vs 1:2 CSS defaults; dead `#kpiFoot` rule; README bind claim vs `BIND_HOST="127.0.0.1"`), preservation of 9d8f91a/7220696/4628347 confirmed (isAtNewest×13, token-weighted headline intact + reused-tok span, engine version/schema grouped under "Splash Engine"), pull target provably the literal `origin` only. Verdict merge-after-fixes stands. Awaiting Rick's approval.
+- **2026-12-14** — Rick approves the code review card, conditional on all actionable findings being recorded in this doc. Cross-check: W1–W3 → F2–F4; S1–S10 → D2–D9 + F1 + F6; split recs → H2–H5 (H5 added to mirror Kai's layout/metrics cosmetics card). Condition met; card approved. QA lane (t_5359ff7e, puka) is the only lane left before the consolidated review goes to DanGTG.
