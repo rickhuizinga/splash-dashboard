@@ -27,9 +27,9 @@ Works with any model Splash serves; developed against
   - `GET /api/status` → proxies engine `/status`, injects bearer key, 2 s
     cache. Emits explicit `engine_down` / `auth` states — never silent zeros.
   - `GET /api/log?since=tail:N` → SSE stream following
-    `~/Library/Logs/splash/splash.out.log` **and** `splash.err.log`
-    (incremental; rotation/truncation detected and survived; 15 s keepalive
-    pings).
+    `~/Library/Logs/splash/splash.out.log` **and** `splash.err.log` by
+    default (`--log-out` / `--log-err` to change; incremental;
+    rotation/truncation detected and survived; 15 s keepalive pings).
 - `static/index.html` + `static/app.js` — the whole UI. Vanilla JS, no
   framework, no build step, hand-rolled bar charts.
 - `launchd/ai.splash.dash.plist` — LaunchAgent to run the dashboard under
@@ -37,7 +37,9 @@ Works with any model Splash serves; developed against
 
 ## Run
 
-The backend needs the engine API key in its environment. The key lives in
+If the engine was started with `--api-key`, the backend needs that key in its
+environment (an engine without auth, such as the one Splash.app starts,
+needs none: just run `python3 dash.py`). The key lives in
 the engine's LaunchAgent plist (`~/Library/LaunchAgents/ai.splash.serve.plist`,
 `EnvironmentVariables/SPLASH_API_KEY` — the same value as its `--api-key`
 flag). **Never hardcode it** — load it from the plist at launch:
@@ -50,6 +52,26 @@ python3 dash.py            # → http://127.0.0.1:8280
 ```
 
 Then open <http://127.0.0.1:8280>.
+
+### Log files
+
+By default the log pane follows the engine LaunchAgent's
+`~/Library/Logs/splash/splash.out.log` and `splash.err.log`. If Splash runs
+some other way, point the dashboard at its log, and pass an empty path to
+turn the other stream off:
+
+```bash
+# Splash.app (the GUI)
+python3 dash.py --log-out ~/Library/Logs/Splash/server.log --log-err ''
+# a manager that writes one log file per model, e.g. oMLX
+python3 dash.py --log-out ~/.omlx/logs/splash/<model>.log --log-err ''
+```
+
+### Splash under oMLX
+
+oMLX starts Splash on a random port with a per-start key. See
+[docs/omlx.md](docs/omlx.md) for a small launcher wrapper that records both, and for
+`--engine-record`, which lets the dashboard follow the engine.
 
 ## Run under launchd (optional)
 
@@ -70,14 +92,30 @@ mismatch** banner (engine HTTP 401/403) rather than fake data.
 ## What it shows
 
 - **Header** — ready state, uptime (ticks every 1 s, client-computed from
-  `instance.started_at`), pid, port, schema version, build id, device.
+  `instance.started_at`), pid, port, engine and schema versions, context window,
+  and device details.
 - **6 KPI cards** (5 s refresh, 2 s backend cache): decode tok/s, draft
   acceptance, cache hit, prefill tok/s, TTFT p50, ITL p50 — with ▲/▼ delta
-  vs last poll and humanized values ("8.0m", "273ms").
+  vs last poll and humanized values ("8.0m", "273ms"). Cache hit shows the
+  reused token count beside the token-weighted percentage, with the engine's
+  lookup hit rate and lookup count below.
 - **Live state** — scheduler counts (prefilling/decoding/queued/…), current
   decode batch (width, drafted/accepted, rate), batch-width history.
 - **Memory** — resident vs governor limit bar, system pressure color
   (green/amber/red), KV pages, reclaim, admission.
+  - **SSD spill tier** — KV demote/restore to disk (when enabled).
+  - **Expert tier** (MoE models) — routed experts loaded in the GPU-memory
+    store vs read from SSD: loaded / total with a bar, store slots and size,
+    expert hit rate for decode and prefill (since engine start and over the
+    last minute, diffed client-side), and SSD bytes read. When all expert
+    weights are resident, a summary shows their size instead. "Loaded" fills
+    toward "slots" as experts are used after a start, so the since-start hit
+    rate is low for a while.
+  - **PLE table** — when reported by the engine, shows the per-layer embedding
+    row cache, decode and prefill hit rates, and SSD activity.
+  - Click the resident memory, KV pool, or SSD tier bar to toggle between
+    automatic warning colors and light blue. Each preference is remembered
+    separately in your browser.
 - **Counters** — requests submitted/completed/cancelled/failed, capacity
   failures, denied reservations, evictions (all engine-lifetime).
 - **Latency histograms** — client-side diff of the engine's cumulative
@@ -86,14 +124,22 @@ mismatch** banner (engine HTTP 401/403) rather than fake data.
 - **Log pane** — SSE tail of both log files, level-colored
   (Ready green / Done default / Cancelled yellow / Error red / Loading blue),
   TTFT & tok/s right-aligned, tail-f scroll behavior (scroll up pauses,
-  "N new lines" chip resumes), 5,000-line in-memory cap.
+  "N new lines" chip resumes), 5,000-line in-memory cap. The log opens across
+  the bottom by default. Collapse it, then click the thin control under
+  Counters to dock it into the left stack. Collapse and reopen it from its
+  title to return to full width.
+  [Screenshot with the log docked](docs/dashboard-docked.png).
 - **Fit on screen toggle** (header, persisted in `localStorage`): on = the
   default — the whole page fills the viewport with no vertical scroll and the
   four mid panels (Live state / Counters / Memory / Latency histograms)
   compress to fit; off = those four panels render at their natural content
   height and the page scrolls vertically down to the log stream (useful on
   short / laptop viewports). The choice is remembered across reloads and
-  applied before first paint, so there is no mode flash.
+  applied before first paint, so there is no mode flash. Drag the dividers
+  between columns or cards to resize them. Double-click a divider to reset it.
+  Height dragging is available in Fit mode when the adjacent cards are open.
+  When the log is docked, the three cards share the left column and scroll
+  internally as needed. Full-width and docked log heights are saved separately.
 
 ## Failure-mode behavior
 

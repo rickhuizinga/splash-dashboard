@@ -34,9 +34,23 @@ body{margin:0;background:var(--bg);color:var(--fg);
 .dot.off{background:var(--red);color:var(--red)}
 #readyTxt{font-weight:600;font-size:13px;letter-spacing:1px}
 .hstat{color:var(--dim);font-size:13px}
+.hsep{color:var(--faint);font-size:13px}
+/* Dashboard repo link: GitHub glyph; turns amber with a badge when the
+   checkout is behind its origin (see /api/version). */
+.repo{display:inline-flex;align-items:center;gap:6px;color:var(--dim);text-decoration:none;line-height:1}
+.repo svg{fill:currentColor;display:block}
+.repo:hover{color:var(--fg)}
+.repo.upd{color:var(--amber)}
+.repo.upd:hover{color:var(--fg)}
+#updBadge{font-size:11.5px;font-weight:600;border:1px solid currentColor;border-radius:9px;padding:1px 7px}
+#updInstall{font:inherit;font-size:12px;color:var(--bg);background:var(--amber);border:0;
+  border-radius:6px;padding:3px 9px;cursor:pointer}
+#updInstall:disabled{opacity:.6;cursor:default}
 .hstat b{color:var(--fg);font-weight:600}
 #hdr .spacer{flex:1}
-#devline{width:100%;color:var(--faint);font-size:12px;display:flex;gap:14px;flex-wrap:wrap}
+#devline{width:100%;color:var(--faint);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+#devContext{display:flex;gap:16px;flex-wrap:wrap}
+#devSpec{text-align:right}
 /* banner */
 #banner{display:none;padding:8px 14px;border-radius:8px;border:1px solid var(--red);
   background:rgba(248,81,73,.12);color:var(--red);font-weight:600;font-size:13px}
@@ -51,16 +65,50 @@ body{margin:0;background:var(--bg);color:var(--fg);
 .kpi .lbl{color:var(--dim);font-size:11.5px;text-transform:uppercase;
   letter-spacing:.8px;display:flex;justify-content:space-between}
 .kpi .val{font-family:var(--mono);font-size:21px;font-weight:600;margin-top:2px}
-.kpi .val .unit{font-size:12px;color:var(--dim);font-weight:400}
+.unit{font-family:var(--mono);font-size:12px;color:var(--dim);font-weight:400}
+#vCacheReused{white-space:nowrap}
 .kpi .sub{color:var(--faint);font-size:11.5px;font-family:var(--mono);margin-top:1px}
 .trend{font-size:11px;color:var(--dim);font-family:var(--mono)}
 .trend.up{color:var(--green)} .trend.down{color:var(--red)}
 #kpiFoot{margin-top:-4px;color:var(--faint);font-size:12px;padding:0 2px;
   display:flex;gap:16px}
 /* main */
-.main{flex:1;display:grid;grid-template-columns:11fr 13fr;gap:8px;min-height:0}
-@media(max-width:1100px){.main{grid-template-columns:1fr}}
-.col{display:flex;flex-direction:column;gap:8px;min-height:0}
+/* Resizable layout: the column split and panel splits are CSS variables set by
+   dragging .gutter elements (app.js initSplitters) and persisted in
+   localStorage ("splashDashSplits"; restored pre-paint in <head>). The main
+   grid puts Log stream across the bottom by default. When docked, the actual
+   log card and its gutter join the left flex column. */
+.main{flex:1;display:grid;grid-template-columns:minmax(0,var(--split-cols-l,calc(33.333333% - 4.666667px))) 8px minmax(0,var(--split-cols-r,calc(66.666667% - 3.333333px)));grid-template-rows:minmax(0,1fr) 8px clamp(96px,var(--split-log,35%),calc(100% - 124px));gap:0;min-width:0;min-height:230px}
+.main #leftCol{grid-column:1;grid-row:1}
+.main #gutC{grid-column:2;grid-row:1}
+.main #rightCol{grid-column:3;grid-row:1}
+.main #gutLog{grid-column:1 / -1;grid-row:2}
+.main #logwrap{grid-column:1 / -1;grid-row:3}
+html.col-logwrap .main{grid-template-rows:minmax(0,1fr) 8px 34px}
+html.col-logwrap .main > #gutLog{display:none}
+html.log-left .main{grid-template-rows:minmax(0,1fr)}
+/* Reserve room for both card headers and both 8px gutters. The upper cards
+   share the rest using their existing split, with independently scrolling bodies. */
+html.log-left:not(.full) #logwrap{flex:0 0 clamp(96px,var(--split-log-left,35%),calc(100% - 124px))}
+html.log-left .lttl{flex-wrap:wrap}
+.col{display:flex;flex-direction:column;gap:0;min-width:0;min-height:0}
+.gutter{position:relative;touch-action:none;user-select:none}
+.gutter::after{content:"";position:absolute;border-radius:2px;background:transparent;transition:background .12s}
+.gutter.gv{cursor:col-resize}
+.gutter.gv::after{top:8px;bottom:8px;left:3px;width:2px}
+.gutter.gh{flex:0 0 8px;cursor:row-resize}
+.gutter.gh::after{left:8px;right:8px;top:3px;height:2px}
+.gutter.glog{flex:0 0 8px;cursor:row-resize;margin-block:0}
+.gutter.glog::after{left:8px;right:8px;top:3px;height:2px}
+.gutter:hover::after,.gutter.drag::after{background:var(--accent)}
+html.splitting,html.splitting *{user-select:none!important}
+html.splitting.split-v,html.splitting.split-v *{cursor:col-resize!important}
+html.splitting.split-h,html.splitting.split-h *{cursor:row-resize!important}
+/* Row splits only apply in Fit mode (Full = natural heights); a row gutter
+   next to a collapsed card is inert. */
+html.full .gutter.gh{visibility:hidden}
+html.col-livePanel #gutL,html.col-counters #gutL,
+html.col-memPanel #gutR,html.col-histPanel #gutR{visibility:hidden}
 .panel{background:var(--panel);border:1px solid var(--border);border-radius:8px;
   padding:10px 12px;min-height:0;overflow:hidden}
 /* Only the card's TOP-LEVEL title bar is the collapse hit target (the
@@ -99,7 +147,14 @@ html.col-livePanel #livePanel > h3,
 html.col-counters #counters > h3,
 html.col-memPanel #memPanel > h3,
 html.col-histPanel #histPanel > h3{margin-bottom:0}
-#livePanel{flex:1.2} #counters{flex:1} #memPanel{flex:1.4} #histPanel{flex:1}
+/* Match the collapsed Log stream title bar: panels normally keep 10px of
+   vertical padding around their title, while .logwrap has no outer padding. */
+html.col-histPanel #histPanel,
+html.col-logwrap .logwrap{flex:0 0 34px;height:34px;min-height:34px;max-height:34px}
+html.col-histPanel #histPanel{padding-block:0}
+#livePanel{flex:var(--split-l-top,1.2);min-height:54px}
+#counters{flex:var(--split-l-bot,1);min-height:54px}
+#memPanel{flex:var(--split-r-top,1.4)} #histPanel{flex:var(--split-r-bot,1)}
 /* Memory panel (t_eb7e0ae9): the schema-6 KV rows (capacity / page size /
    extent + the allocated-vs-budget bar) make the card's natural content
    taller than its fit-mode flex slot — and it already overflowed slightly
@@ -139,17 +194,18 @@ table.t td.v.faint{color:var(--faint)}
 @media(max-width:620px){#activeReqT .prio{display:none}}
 /* memory */
 #memBarWrap{background:var(--panel2);border-radius:6px;height:16px;overflow:hidden;
-  display:flex;margin:4px 0 2px}
+  display:flex;margin:4px 0 2px;cursor:pointer}
 #memBarFill{height:100%;width:0%;background:var(--green);transition:width .5s}
-#memBarFill.warn{background:var(--amber)} #memBarFill.bad{background:var(--red)}
+#memBarFill.warn{background:var(--amber)} #memBarFill.bad{background:var(--red)} #memBarFill.blue{background:var(--blue)}
 #memLine{font-family:var(--mono);font-size:12.5px;color:var(--dim)}
 #memLine b{color:var(--fg)}
 /* KV pool bar (schema 6 dynamic extents): allocated / budgeted capacity.
    Same visual language as the memory bar, smaller, directly above its table. */
 #kvBarWrap{background:var(--panel2);border-radius:5px;height:10px;overflow:hidden;
-  display:flex;margin:4px 0 3px}
+  display:flex;margin:4px 0 3px;cursor:pointer}
 #kvBarFill{height:100%;width:0%;background:var(--blue);transition:width .5s}
 #kvBarFill.warn{background:var(--amber)} #kvBarFill.bad{background:var(--red)}
+#kvBarWrap[aria-pressed="true"] #kvBarFill{background:var(--blue)}
 #kvLine{font-family:var(--mono);font-size:12.5px;color:var(--dim)}
 #kvLine b{color:var(--fg)}
 /* SSD spill tier (Splash 1.4.0, t_6ad1b4c7): the disk tier is the spill layer
@@ -158,7 +214,7 @@ table.t td.v.faint{color:var(--faint)}
    disk tier (no --max-cache-disk, or capacity 0) #ssdSec is hidden and the one
    muted #ssdOff line replaces it: never a 0 / 0 (0%) bar, never NaN. */
 #ssdBarWrap{background:var(--panel2);border-radius:5px;height:10px;overflow:hidden;
-  display:flex;margin:4px 0 3px}
+  display:flex;margin:4px 0 3px;cursor:pointer}
 #ssdBarFill{height:100%;width:0%;background:var(--blue);transition:width .5s}
 #ssdBarFill.warn{background:var(--amber)} #ssdBarFill.bad{background:var(--red)}
 #ssdLine{font-family:var(--mono);font-size:12.5px;color:var(--dim)}
@@ -184,10 +240,10 @@ table.t td.v.faint{color:var(--faint)}
 .hlab{display:flex;gap:2px;font-size:9.5px;color:var(--faint);margin-top:2px}
 .hlab span{flex:1;text-align:center;overflow:hidden;white-space:nowrap}
 /* log */
-.logwrap{height:35%;min-height:180px;display:flex;flex-direction:column;
+.logwrap{min-width:0;min-height:0;display:flex;flex-direction:column;
   background:var(--panel);border:1px solid var(--border);border-radius:8px;
   position:relative;overflow:hidden}
-.logwrap .lttl{display:flex;align-items:center;gap:10px;padding:6px 12px;
+.logwrap .lttl{display:flex;flex-shrink:0;align-items:center;gap:10px;padding:6px 12px;
   border-bottom:1px solid var(--border);font-size:11.5px;text-transform:uppercase;
   letter-spacing:.9px;color:var(--dim);font-weight:600;min-height:32px;
   cursor:pointer;user-select:none}
@@ -244,7 +300,14 @@ button.ctl.active{color:var(--amber);border-color:var(--amber)}
 details.raw{margin-top:6px}
 details.raw summary{cursor:pointer;color:var(--dim);font-size:12px}
 details.raw pre{background:var(--panel2);border-radius:6px;padding:8px;overflow:auto;
-  max-height:260px;font-size:11px;color:var(--dim)}
+  font-size:11px;color:var(--dim)}
+#counters{display:flex;flex-direction:column}
+#logDockBtn{display:none;position:relative;flex:0 0 8px;width:100%;padding:0;border:0;background:transparent;cursor:pointer}
+#logDockBtn::after{content:"";position:absolute;left:8px;right:8px;top:3px;height:2px;border-radius:2px;background:var(--border);transition:background .12s}
+#logDockBtn:hover::after,#logDockBtn:focus-visible::after{background:var(--accent)}
+html.col-logwrap #logDockBtn{display:block}
+#counters .pbody{flex:1;min-width:0;min-height:0;overflow:auto;
+  scrollbar-width:thin;scrollbar-color:var(--border) transparent}
 #sseState{font-size:11.5px;color:var(--faint);font-family:var(--mono)}
 /* fit-mode (default): the 100vh column layout above. */
 /* full mode: panels render at their NATURAL content height (no flex
@@ -255,13 +318,15 @@ details.raw pre{background:var(--panel2);border-radius:6px;padding:8px;overflow:
    it applies before first paint. */
 html.full{height:auto}
 html.full body{height:auto;min-height:100vh}
-html.full .main{flex:0 1 auto}
+html.full .main{flex:0 1 auto;grid-template-rows:auto 0 auto;min-height:0}
+html.full.log-left .main{grid-template-rows:auto}
 /* panel flex fractions live at ID specificity (#livePanel etc.), so the
    full-mode overrides must name the ids to win: natural content height,
    no clipping. */
 html.full #livePanel, html.full #counters, html.full #memPanel,
 html.full #histPanel{flex:1 1 auto;overflow:visible}
 html.full .logwrap{flex:0 0 auto;height:auto;min-height:300px;max-height:50vh}
+html.full .gutter.glog{display:none}
 /* Collapsed cards release their flex slot (t_d9b79b36). Without this, a
    hidden-body panel would still hold its flex fraction (basis 0%, grow-only)
    and its sibling would NOT absorb the freed space — in Fit mode that is the
@@ -271,7 +336,24 @@ html.full .logwrap{flex:0 0 auto;height:auto;min-height:300px;max-height:50vh}
    is absent. */
 html.col-livePanel #livePanel, html.col-counters #counters,
 html.col-memPanel #memPanel, html.col-histPanel #histPanel{flex:0 0 auto}
+/* ...and its sibling must take the whole column. The rule above relied on the
+   sibling's flex-grow, but after a gutter drag that is the saved split fraction
+   (e.g. 0.54), and flex items whose grow factors sum below 1 fill only that
+   fraction of the free space, so the sibling stopped short and left a gap.
+   Fit mode only (Full mode uses natural heights); skipped when both cards of a
+   column are collapsed. */
+html.col-histPanel:not(.full):not(.col-memPanel) #memPanel,
+html.col-memPanel:not(.full):not(.col-histPanel) #histPanel,
+html.col-counters:not(.full):not(.col-livePanel) #livePanel,
+html.col-livePanel:not(.full):not(.col-counters) #counters{flex:1 1 0}
 html.col-logwrap .logwrap{flex:0 0 auto;height:auto;min-height:0;max-height:none}
+html.col-logwrap .gutter.glog{display:none}
+/* Keep all collapsed card title bars equal after the collapsed-card overrides. */
+html.col-livePanel #livePanel,
+html.col-counters #counters,
+html.col-memPanel #memPanel,
+html.col-histPanel #histPanel,
+html.col-logwrap .logwrap{flex:0 0 34px;height:34px;min-height:34px;max-height:34px;padding-block:0}
 /* Collapsed log: hide the body (and the pause chip, which overlays it).
    The SSE stream + buffer keep running into the hidden DOM (see app.js):
    a display:none #log reports zero geometry, so isAtNewest() reads "at
@@ -282,10 +364,26 @@ html.col-logwrap .logwrap{flex:0 0 auto;height:auto;min-height:0;max-height:none
 html.col-logwrap #log{display:none}
 html.col-logwrap #pauseChip{display:none}
 html.full.col-logwrap .logwrap{min-height:0}
+@media(max-width:1100px){
+  .main{display:flex;flex:0 0 auto;flex-direction:column;gap:8px}
+  .gutter{display:none}
+  .col{gap:8px}
+  #livePanel,#counters,#memPanel,#histPanel{flex:0 0 auto}
+  html.log-left:not(.full) #logwrap,.logwrap{flex:0 0 auto;height:300px}
+  html.col-logwrap .logwrap{height:34px}
+}
 /* "Fit on screen" toggle in the header */
 #fitWrap{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;
   color:var(--dim);cursor:pointer;user-select:none}
 #fitWrap input{accent-color:var(--accent);margin:0;cursor:pointer}
+/* Expert tier bar: the same 10px bar as the KV and SSD bars */
+#expBarWrap{background:var(--panel2);border-radius:5px;height:10px;overflow:hidden;
+  display:flex;margin:4px 0 3px}
+#expBarFill{height:100%;width:0%;background:var(--blue);transition:width .5s}
+/* PLE row-cache fill bar (same look) */
+#pleBarWrap{background:var(--panel2);border-radius:5px;height:10px;overflow:hidden;
+  display:flex;margin:4px 0 3px}
+#pleBarFill{height:100%;width:0%;background:var(--blue);transition:width .5s}
 </style>
 <script>
 /* Apply the persisted "Fit on screen" mode to <html> BEFORE the rest of the
@@ -313,6 +411,19 @@ try{
   var __ids={livePanel:1,counters:1,memPanel:1,histPanel:1,logwrap:1};
   if(__c)for(var __k in __c)if(__c[__k]&&__ids[__k])document.documentElement.classList.add("col-"+__k);
 }catch(e){}
+/* Restore the persisted panel splits BEFORE the body paints, same pre-paint
+   pattern: {cols, left, right} are fractions (0..1) for the left column's
+   width and each column's top-card height. Key and variable names must match
+   SPLIT_KEY / applySplits in app.js. */
+try{
+  var __s=JSON.parse(localStorage.getItem("splashDashSplits")||"null"),__r=document.documentElement.style;
+  var __ok=function(v){return typeof v==="number"&&v>0.05&&v<0.95};
+  if(__s&&__ok(__s.cols)){__r.setProperty("--split-cols-l",__s.cols+"fr");__r.setProperty("--split-cols-r",(1-__s.cols)+"fr")}
+  if(__s&&__ok(__s.left)){__r.setProperty("--split-l-top",__s.left);__r.setProperty("--split-l-bot",1-__s.left)}
+  if(__s&&__ok(__s.right)){__r.setProperty("--split-r-top",__s.right);__r.setProperty("--split-r-bot",1-__s.right)}
+  if(__s&&__ok(__s.log)){__r.setProperty("--split-log",(__s.log*100)+"%")}
+  if(__s&&__ok(__s.logLeft)){__r.setProperty("--split-log-left",(__s.logLeft*100)+"%")}
+}catch(e){}
 </script>
 </head>
 <body>
@@ -329,9 +440,19 @@ try{
     (choice is remembered)">
     <input type="checkbox" id="fitTgl" checked> Fit on screen
   </label>
-  <span class="hstat">schema <b id="hSchema">—</b> · version <b id="hVersion">—</b> ·
+  <!-- Engine group (everything here describes Splash) | dashboard group. -->
+  <span class="hstat">Splash Engine <b id="hVersion">—</b> · schema <b id="hSchema">—</b> ·
     <span id="hLastPoll">last poll —</span></span>
-  <div id="devline"></div>
+  <span class="hsep" aria-hidden="true">│</span>
+  <span class="hstat"><b id="hProject">splash-dashboard</b></span>
+  <!-- Dashboard repo link + update indicator (GET /api/version). -->
+  <a id="repoLink" class="repo" href="https://github.com/rickhuizinga/splash-dashboard"
+     target="_blank" rel="noopener" title="splash-dashboard on GitHub">
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>
+    <span id="updBadge" hidden></span>
+  </a>
+  <button id="updInstall" type="button" hidden>Install update</button>
+  <div id="devline"><span id="devContext"><span id="hCtx" class="unit"></span><span>counts are engine-lifetime · hist: samples since load/reset</span></span><span id="devSpec" class="unit"></span></div>
 </div>
 <div id="banner"></div>
 <section id="kpis">
@@ -340,7 +461,7 @@ try{
   <div class="kpi"><div class="lbl">Draft acceptance</div>
     <div class="val" id="vDraft">—</div><div class="sub" id="sDraft"></div></div>
   <div class="kpi"><div class="lbl">Cache hit</div>
-    <div class="val" id="vCache">—</div><div class="sub" id="sCache"></div></div>
+    <div class="val" id="vCache"><span id="vCacheRate">—</span> <span id="vCacheReused" class="unit"></span></div><div class="sub" id="sCache"></div></div>
   <div class="kpi"><div class="lbl">Prefill <span id="tPrefill" class="trend"></span></div>
     <div class="val" id="vPrefill">—</div><div class="sub" id="sPrefill"></div></div>
   <div class="kpi"><div class="lbl">TTFT</div>
@@ -348,10 +469,8 @@ try{
   <div class="kpi"><div class="lbl">ITL</div>
     <div class="val" id="vItl">—</div><div class="sub" id="sItl"></div></div>
 </section>
-<div id="kpiFoot"><span id="hCtx"></span><span>counts are engine-lifetime ·
-  hist: samples since load/reset</span></div>
 <main class="main">
-  <div class="col">
+  <div class="col" id="leftCol">
     <div class="panel" id="livePanel"><h3>Live state <span class="tag">scheduler + batch</span><span class="cvr" aria-hidden="true">▾</span></h3>
       <div class="pbody">
       <table class="t" id="schedT"></table>
@@ -364,39 +483,60 @@ try{
       <table class="t" id="dbatchT"></table>
       </div>
     </div>
+    <div class="gutter gh" id="gutL" data-split="left" title="Drag to resize · double-click to reset"></div>
     <div class="panel" id="counters"><h3>Counters <span class="tag">engine lifetime</span><span class="cvr" aria-hidden="true">▾</span></h3>
       <div class="pbody">
       <table class="t" id="cntT"></table>
       <details class="raw"><summary>raw /status JSON (debug)</summary><pre id="rawPre"></pre></details>
       </div>
     </div>
+    <button id="logDockBtn" type="button" title="Open Log stream in the left column" aria-label="Open Log stream in the left column"></button>
   </div>
-  <div class="col">
+  <div class="gutter gv" id="gutC" data-split="cols" title="Drag to resize · double-click to reset"></div>
+  <div class="col" id="rightCol">
     <div class="panel" id="memPanel"><h3>Memory &amp; Cache <span class="tag" id="memTag"></span><span class="cvr" aria-hidden="true">▾</span></h3>
       <div class="pbody">
       <div id="memLine"></div>
-      <div id="memBarWrap"><div id="memBarFill"></div></div>
+      <div id="memBarWrap" role="button" tabindex="0" title="Click to toggle memory bar color"><div id="memBarFill"></div></div>
       <div id="kvLine"></div>
-      <div id="kvBarWrap"><div id="kvBarFill"></div></div>
+      <div id="kvBarWrap" role="button" tabindex="0" aria-pressed="false" aria-label="Keep KV pool bar blue" title="Toggle light-blue KV pool bar"><div id="kvBarFill"></div></div>
       <table class="t" id="kvT"></table>
       <!-- SSD spill tier: hidden as a whole when the engine reports no disk
            tier; #ssdOff is the only line rendered in that case. -->
       <div id="ssdSec">
         <h3 style="margin-top:8px">SSD spill tier <span class="tag">demote / restore · lifetime</span></h3>
         <div id="ssdLine"></div>
-        <div id="ssdBarWrap"><div id="ssdBarFill"></div></div>
+        <div id="ssdBarWrap" role="button" tabindex="0" title="Click to toggle SSD bar color"><div id="ssdBarFill"></div></div>
         <table class="t" id="ssdT"></table>
       </div>
       <div id="ssdOff" hidden>SSD cache: disabled</div>
+      <!-- Expert tier. Routed-expert weights: GPU-memory store vs SSD.
+           When the engine streams no experts (all resident in the weights, or a
+           dense model), only #expLine renders, with the bar and table hidden. -->
+      <div id="expSec" hidden>
+        <h3 style="margin-top:8px">Expert tier <span class="tag">memory store / SSD · since start + last min</span></h3>
+        <div id="expLine"></div>
+        <div id="expBarWrap"><div id="expBarFill"></div></div>
+        <table class="t" id="expT"></table>
+      </div>
+      <!-- Per-layer embedding (PLE) table: streamed from SSD with an in-memory row
+           cache (--ple-memory). Hidden when the engine reports no streamed_table. -->
+      <div id="pleSec" hidden>
+        <h3 style="margin-top:8px">PLE table <span class="tag">row cache / SSD · since start + last min</span></h3>
+        <div id="pleLine"></div>
+        <div id="pleBarWrap"><div id="pleBarFill"></div></div>
+        <table class="t" id="pleT"></table>
+      </div>
       </div>
     </div>
+    <div class="gutter gh" id="gutR" data-split="right" title="Drag to resize · double-click to reset"></div>
     <div class="panel" id="histPanel"><h3>Latency histograms <span class="tag">adaptive scale · client-diffed</span><span class="cvr" aria-hidden="true">▾</span></h3>
       <div class="pbody">
       <div id="histBox"></div>
       </div>
     </div>
   </div>
-</main>
+<div class="gutter glog" id="gutLog" data-split="log" title="Drag to resize Log stream · double-click to reset"></div>
 <section class="logwrap" id="logwrap">
   <div class="lttl">Log stream <span class="tag">tail -f · splash.{out,err}.log</span>
     <span class="spacer"></span>
@@ -413,6 +553,7 @@ try{
   <div id="log"></div>
   <button id="pauseChip">⏸ paused</button>
 </section>
-<script src="app.js"></script>
+</main>
+<script src="app.js?v=13"></script>
 </body>
 </html>
