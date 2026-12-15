@@ -808,7 +808,7 @@ function renderPLE(p) {
     line.innerHTML =
       `Cache <b>${fmtGiB(st.cache_bytes)}</b> of ${fmtGiB(st.table_bytes)} table` +
       ` &nbsp;·&nbsp; rows <b>${fmtInt(cached)}</b> / ${fmtInt(cap)} <b>${fill.toFixed(0)}%</b>` +
-      (st.table ? ` &nbsp;·&nbsp; <span style="color:var(--dim)">${st.table}</span>` : "");
+      (st.table ? ` &nbsp;·&nbsp; <span style="color:var(--dim)">${esc(st.table)}</span>` : "");
   }
   const bar = $("pleBarFill");
   if (bar) bar.style.width = fill.toFixed(1) + "%";
@@ -828,7 +828,7 @@ function renderPLE(p) {
   if (st.read_errors) issues.push(`${fmtInt(st.read_errors)} read errors`);
   if (st.read_retries) issues.push(`${fmtInt(st.read_retries)} read retries`);
   if (st.poisoned) issues.push("poisoned");
-  if (st.failure) issues.push(`failure: ${st.failure}`);
+  if (st.failure) issues.push(`failure: ${esc(st.failure)}`);
   if (issues.length) pairs.push(["table health", issues.join(" · "), "bad"]);
   const tbl = $("pleT");
   if (tbl) tbl.innerHTML = rows(pairs);

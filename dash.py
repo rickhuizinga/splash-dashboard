@@ -40,6 +40,7 @@ import time
 import uuid
 import glob
 import queue
+import plistlib
 import subprocess
 import threading
 import argparse
@@ -393,8 +394,7 @@ class StatusProxy:
             return "127.0.0.1", int(rec["port"]), rec.get("key") or API_KEY
         return self.host, self.port, API_KEY
 
-    def _request_once(self):
-        host, port, key = self._target()
+    def _request_once(self, host, port, key):
         conn = http.client.HTTPConnection(host, port, timeout=ENGINE_TIMEOUT)
         try:
             conn.putrequest("GET", self.path)
@@ -416,10 +416,24 @@ class StatusProxy:
                 fetched_at, ok, payload = self._cache
                 if time.time() - fetched_at < STATUS_CACHE_TTL:
                     return dict(ok=ok, payload=payload)
+            # Resolve the target before connecting: a missing/malformed
+            # record is a file problem, not the engine being down — report
+            # it as such, naming the file, and keep "engine unreachable" for
+            # genuine connection failures. The record is re-read on every
+            # fetch, so a transient state (oMLX startup race, deleted file)
+            # clears itself on the next poll.
+            try:
+                host, port, key = self._target()
+            except (OSError, ValueError, KeyError) as e:
+                last = {"code": "record_error",
+                        "detail": "engine record %s: %s: %s"
+                                  % (self.record, type(e).__name__, e)}
+                self._cache = (time.time(), False, last)
+                return dict(ok=False, payload=last)
             last = None
             for attempt in (0, 1):
                 try:
-                    code, body = self._request_once()
+                    code, body = self._request_once(host, port, key)
                 except Exception as e:
                     # connection refused / timeout / reset -> engine down
                     last = {"code": "engine_down",
@@ -486,6 +500,13 @@ class UpdateChecker:
     (`git pull --ff-only`) only when it is safe: behind (not diverged), no
     local edits to tracked files, on the default branch, and running under
     launchd, so exiting gets the new code started by KeepAlive.
+
+    The git check itself is network I/O (~1 s on a good origin, up to ~90 s
+    on a dead one), so it always runs on a background thread and no lock is
+    held across it: GET /api/version returns the cached result immediately
+    and starts a refresh in the background when one is due (the first check
+    lands ~5 s after startup, exactly when the page opens). Only the install
+    path — an explicit user action — waits for a check synchronously.
     """
 
     def __init__(self, repo_dir=REPO_DIR, enabled=True):
@@ -495,7 +516,9 @@ class UpdateChecker:
         self._last = ({"state": "unknown", "reason": "not checked yet"} if enabled
                       else {"state": "disabled", "reason": "update check disabled"})
         self._last["repo_url"] = self._repo_url()
-        self._checked_at = 0.0
+        self._checked_at = 0.0      # when the current/latest check started
+        self._last_done = 0.0       # when the latest check finished
+        self._checking = False      # a git check is running in the background
 
     def _git(self, *args, timeout=20):
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
@@ -506,10 +529,136 @@ class UpdateChecker:
         except (OSError, subprocess.SubprocessError) as e:
             return 1, "", str(e)
 
+    # POSIX shells that may serve as the thin `/bin/bash -lc '…'` wrapper
+    # launchd runs for a job: the wrapper exits with its (transitive) child,
+    # so a descendant such as the dashboard is restarted by the job's
+    # KeepAlive when it exits. Descendants of any other kind of long-lived
+    # process (daemons, GUI apps) are NOT restarted when they exit.
+    _WRAPPER_SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
+
     @staticmethod
-    def under_launchd():
-        # launchd sets XPC_SERVICE_NAME to the job label; shells have "0"/unset.
-        return os.environ.get("XPC_SERVICE_NAME", "0") not in ("", "0")
+    def _ppid(pid):
+        """Parent PID of pid (`ps` — there is no /proc on macOS), or None
+        if the process is gone or ps fails."""
+        try:
+            r = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)],
+                               capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode != 0:
+            return None
+        out = (r.stdout or "").strip()
+        return int(out) if out.isdigit() else None
+
+    @classmethod
+    def _job_root(cls):
+        """(pid, command) of the job's main process in our ancestry — the
+        ancestor launchd ran directly, i.e. whose own ppid is 1 — or None if
+        the ppid chain breaks before reaching launchd."""
+        cur = os.getpid()
+        for _ in range(64):
+            parent = cls._ppid(cur)
+            if parent is None or parent == cur:
+                return None
+            if parent == 1:
+                break
+            cur = parent
+        else:
+            return None
+        try:
+            r = subprocess.run(["ps", "-o", "command=", "-p", str(cur)],
+                               capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            r = None
+        cmd = (r.stdout or "").strip() if r is not None and r.returncode == 0 else ""
+        return cur, cmd
+
+    @staticmethod
+    def _job_keepalive(pid):
+        """True if the launchd job whose main process is `pid` has KeepAlive
+        set — i.e. launchd restarts it (and, for a thin shell wrapper, its
+        descendants with it) when it exits. Read-only and non-root:
+        `launchctl list` maps the pid to its label, `launchctl print` gives
+        the plist path, and plistlib reads KeepAlive. Any uncertainty fails
+        closed (False)."""
+        uid = os.getuid()
+        domain = "system" if uid == 0 else "gui/%d" % uid
+        try:
+            r = subprocess.run(["launchctl", "list"],
+                               capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if r.returncode != 0:
+            return False
+        label = None
+        for ln in (r.stdout or "").splitlines():
+            f = ln.split("\t")
+            if len(f) == 3 and f[0] == str(pid) and f[2]:
+                label = f[2]
+                break
+        if not label:
+            return False
+        try:
+            r = subprocess.run(["launchctl", "print", "%s/%s" % (domain, label)],
+                               capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if r.returncode != 0:
+            return False
+        plist_path = None
+        for ln in (r.stdout or "").splitlines():
+            s = ln.strip()
+            if s.startswith("path = "):
+                plist_path = s[len("path = "):].strip()
+                break
+        if not plist_path:
+            return False
+        try:
+            with open(plist_path, "rb") as f:
+                pl = plistlib.load(f)
+        except (OSError, ValueError):
+            return False
+        keep = pl.get("KeepAlive") if isinstance(pl, dict) else None
+        if keep is True:
+            return True
+        if isinstance(keep, dict):
+            # Conditional KeepAlive: SuccessfulExit governs a restart on
+            # exit (the self-update exits 0); any other condition
+            # (NetworkState, OtherJobEnabled, …) is not resolvable from
+            # here — fail closed.
+            if set(keep) <= {"SuccessfulExit"}:
+                return keep.get("SuccessfulExit", True) is not False
+        return False
+
+    @classmethod
+    def under_launchd(cls):
+        """True if exiting this process makes launchd start the new code.
+
+        The old check tested XPC_SERVICE_NAME in our own environment, which
+        is unreliable in both directions: the variable is inherited by every
+        descendant of every launchd job (a shell under any daemon — the
+        Hermes gateway's label was observed in exactly that position —
+        passed the gate although nothing would restart it), and a job's own
+        shell can see "0"/unset. Instead: walk the ppid chain to the job's
+        main process and ask launchd itself (read-only, non-root) whether
+        that job has KeepAlive. A descendant is only restarted through a
+        thin shell wrapper that exits with its child (the repo's plist runs
+        `/bin/bash -lc '… exec python3 dash.py'` — with the exec, the
+        dashboard IS the job's main process). Any uncertainty fails closed.
+        """
+        try:
+            root = cls._job_root()
+            if root is None:
+                return False
+            pid, cmd = root
+            if pid != os.getpid():
+                argv0 = cmd.split()[:1]
+                if (os.path.basename(argv0[0]) if argv0 else "") \
+                        not in cls._WRAPPER_SHELLS:
+                    return False
+            return cls._job_keepalive(pid)
+        except Exception:
+            return False
 
     def _repo_url(self):
         rc, url, _ = self._git("config", "--get", "remote.origin.url")
@@ -520,16 +669,69 @@ class UpdateChecker:
         return "https://github.com/%s/%s" % m.groups() if m else UPSTREAM_URL
 
     def check(self, force=False):
+        """Return the latest cached result — immediately. If a refresh is
+        due, or forced and none is running, it is started in a background
+        thread instead of running here: a request must never wait on the
+        network check (the first background check lands ~5 s after startup,
+        exactly when the page opens)."""
         with self._lock:
             if not self.enabled:
-                return dict(self._last, state="disabled", reason="update check disabled")
-            if not force and self._checked_at and time.time() - self._checked_at < UPDATE_MIN_GAP:
-                return dict(self._last)
-            self._checked_at = time.time()
-            self._last = self._check()
+                return dict(self._last, state="disabled",
+                            reason="update check disabled")
+            due = (force or not self._checked_at
+                   or time.time() - self._checked_at >= UPDATE_MIN_GAP)
+            if due and not self._checking:
+                self._checking = True
+                self._checked_at = time.time()
+                threading.Thread(target=self._run_check, daemon=True,
+                                 name="update-check-bg").start()
             return dict(self._last)
 
     def cached(self):
+        with self._lock:
+            return dict(self._last)
+
+    def _run_check(self):
+        """Run the git check on the caller's thread (a background refresh,
+        or the install request — never a passive /api/version read) and
+        publish the result. Holds no lock across the git I/O."""
+        try:
+            result = self._check()
+        except Exception as e:  # a check bug must not kill the refresh
+            sys.stderr.write("[dash] update check error: %r\n" % (e,))
+        else:
+            with self._lock:
+                self._last = result
+                self._last_done = time.time()
+        finally:
+            with self._lock:
+                self._checking = False
+
+    def check_sync(self, wait=150.0):
+        """A fresh result for the install path: the can_install decision must
+        come from a current check, and this is an explicit user action, so
+        this one request may wait for the git check (a passive /api/version
+        read never does). Waits for a check in flight to finish and reuses
+        its result if it is recent; otherwise runs a check on this thread."""
+        with self._lock:
+            if not self.enabled:
+                return dict(self._last, state="disabled",
+                            reason="update check disabled")
+        deadline = time.time() + wait
+        while True:
+            with self._lock:
+                if not self._checking:
+                    if self._last_done and \
+                            time.time() - self._last_done < UPDATE_MIN_GAP:
+                        return dict(self._last)
+                    self._checking = True
+                    self._checked_at = time.time()
+                    break
+            if time.time() > deadline:
+                with self._lock:
+                    return dict(self._last)
+            time.sleep(0.2)
+        self._run_check()
         with self._lock:
             return dict(self._last)
 
@@ -578,7 +780,7 @@ class UpdateChecker:
 
     def install(self):
         """Fast-forward and exit (launchd restarts us). Returns a result dict."""
-        info = self.check(force=True)
+        info = self.check_sync()
         if not info.get("can_install"):
             return {"ok": False, "detail": "; ".join(info.get("not_installable") or [info.get("reason", "?")])}
         rc, out, err = self._git("pull", "--ff-only", "--quiet", "origin",
