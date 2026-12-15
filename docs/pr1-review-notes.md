@@ -14,9 +14,9 @@
 |------|------|---------|--------|
 | Security investigation | t_d9c55022 (kai) | Mergeable, no blocking findings | **Approved** (Rick, 2026-12-14; spot-verified by Honu) |
 | Code review | t_ab13da36 (kai) | Merge-after-fixes — 0 critical, 3 warnings, 10 suggestions | **Approved** (Rick, 2026-12-14; spot-verified by Honu — all warnings + preservation claims hold) |
-| QA verification | t_5359ff7e (puka) | — | Released by security approval; pending dispatch |
+| QA verification | t_5359ff7e (puka) | **SHIP** — 9/9 matrix PASS, zero regressions, zero console errors | **Spot-verified by Honu 2026-12-14** (cleanup, checkout, zero-diff, F-1 CSS, key-leak scan all confirmed) — awaiting Rick's approval |
 
-Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` (attachment, t_ab13da36).
+Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` (attachment, t_ab13da36) · `QA-report-pr1.md` + 4 screenshots (attachment, t_5359ff7e).
 
 ---
 
@@ -46,6 +46,7 @@ Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` 
 | D7 | `_repo_url()` fallback is display-only and can desync from a non-GitHub origin (compare_url links to rickhuizinga's repo); `install_cmd` exposes the absolute checkout path to the browser | dash.py:514-520 | Code S8 | OPEN |
 | D8 | Log *docked* position is session-only (heights persist, dock state doesn't) — document the intent or persist it | app.js | Code S9 | OPEN |
 | D9 | oMLX wrapper robustness: `printf '{"port": %s, "key": "%s", …}'` produces invalid JSON if a key contains `"` or `\` (theoretical — current oMLX keys are hex); port detection misses `--port=<n>` form | docs/omlx.md:31-46 | Code S10 **and** security §3 note (corroborated) | OPEN |
+| D10 | Follow-pause chip reads "⏸ paused" even for a plain scroll-away (wording slightly misleading; behavior correct) — pre-existing | QA F-2 | OPEN |
 
 ### Follow-up material (not PR-blocking)
 
@@ -56,6 +57,7 @@ Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` 
 | H3 | oMLX real-world verification: the oMLX path can't be tested on this host (author claims oMLX 0.8.3 + Splash 1.7.2 — unverifiable, no CI). Wrapper is not installed here (`~/.omlx/run` absent) | Code split rec 2 | OPEN |
 | H4 | Minimal CI for the repo: byte-compile + start dash.py against a fixture + a handful of HTTP assertions | Code split rec 4 | OPEN |
 | H5 | Layout/metrics cosmetics follow-up card: D5 + D6 + D8 — low priority, rides along on whatever touches the UI next (S6/F1 already tracked pre-merge) | Code split rec 3 | OPEN |
+| H6 | histPanel Fit-mode clipping (Low, PRE-EXISTING — base 7220696 clips ~178px, PR reduces to ~143px but doesn't fix): give `#histBox` the same fit-mode internal scroll `#memPanel`/`#livePanel` already have (`.pbody overflow-y:auto` pattern, index.html:158–176) | QA F-1 | OPEN |
 
 ---
 
@@ -72,6 +74,7 @@ Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` 
 
 - **Security (t_d9c55022):** mergeable, no blocking findings; F1/D1 recommended pre-merge. Approved by Rick 2026-12-14.
 - **Code review (t_ab13da36):** merge-after-fixes — F2/F3/F4 required before merge; F5/F6 and the one-line D4/D5 worth doing in the same round; rest can follow. Keep the PR whole (features interleaved across 3 files; commits already cleanly grouped); split the *follow-ups* into cards (H2–H5). **Approved by Rick 2026-12-14.**
+- **QA (t_5359ff7e):** **SHIP** — all 9 matrix items pass with dynamic evidence (live engine read-only + synthetic MoE/dense mocks; A/B vs base on 8293); all three regression watchlist behaviors preserved (9d8f91a dynamic pass + zero-diff, 7220696 same formula with improved display, 4628347 v-prefix + build-id tooltip); zero console errors across live/mock/dense/narrow/full states. Findings: F-1 Low pre-existing (hist clipping → H6), F-2 observation (chip wording → D10), F-3 informational (expected ConnectionResetError on SSE nav disconnect only). Honu independently confirmed: checkout untouched, QA ports released, 8280 untouched, zero-diff claim, F-1 CSS basis, and key-leak scan clean (real engine key: 0 matches across all artifacts + run log). Awaiting Rick's approval.
 
 ## Decision log
 
@@ -79,3 +82,4 @@ Reports: `SECURITY-FINDINGS-pr1.md` (attachment, t_d9c55022) · `review-pr1.md` 
 - **2026-12-14** — Rick approves the security card. Decision: **no response to DanGTG yet** — all lanes report into this doc; consolidated review goes to the PR only when every lane has landed. QA card released.
 - **2026-12-14** — Honu spot-verifies the code review card at PR head `da830871`: W1/W2/W3 confirmed at source (lock held across the network check; record errors surfaced as "engine unreachable: <ExcType>"; launchd heuristic env-based), S4/S5/S7 confirmed (11fr/13fr comment vs 1:2 CSS defaults; dead `#kpiFoot` rule; README bind claim vs `BIND_HOST="127.0.0.1"`), preservation of 9d8f91a/7220696/4628347 confirmed (isAtNewest×13, token-weighted headline intact + reused-tok span, engine version/schema grouped under "Splash Engine"), pull target provably the literal `origin` only. Verdict merge-after-fixes stands. Awaiting Rick's approval.
 - **2026-12-14** — Rick approves the code review card, conditional on all actionable findings being recorded in this doc. Cross-check: W1–W3 → F2–F4; S1–S10 → D2–D9 + F1 + F6; split recs → H2–H5 (H5 added to mirror Kai's layout/metrics cosmetics card). Condition met; card approved. QA lane (t_5359ff7e, puka) is the only lane left before the consolidated review goes to DanGTG.
+- **2026-12-14** — QA lane landed: Puka verdict **SHIP** (9/9 matrix PASS, zero regressions, zero console errors). Honu spot-verified: project checkout untouched (HEAD 1d8a1ab), all QA ports released, 8280 untouched, auto-follow zero-diff confirmed (0 diff lines touching isAtNewest/pinToNewest/atNewestBeforeInsert), F-1 CSS basis confirmed (#histBox plain div under .panel overflow:hidden; #memPanel/#livePanel carry the scroll treatment hist lacks), key-leak scan clean (real 52-char engine key: 0 matches across 37 targets incl. worker run log; earlier "matches" were model name + flag name — benign). **ALL THREE LANES HAVE NOW LANDED** — the consolidated review to DanGTG is ready once Rick approves the QA card.
