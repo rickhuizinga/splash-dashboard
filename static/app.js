@@ -193,7 +193,8 @@ async function pollStatus() {
   }
   if (!body.ok) {
     setEngineState(body.payload && body.payload.code || "down",
-                    body.payload && body.payload.detail || "unknown");
+                    body.payload && body.payload.detail || "unknown",
+                    body.payload && body.payload.key_sent === false);
     return;
   }
   const st = body.payload;
@@ -229,7 +230,7 @@ async function pollStatus() {
   S.lastPollAt = Date.now();
 }
 
-function setEngineState(state, detail) {
+function setEngineState(state, detail, noKeySent) {
   S.engine = state;
   const dot = $("hdot"), txt = $("readyTxt"), banner = $("banner");
   dot.className = "dot " + (state === "ok" ? "on" : state === "auth" ? "warn" : "off");
@@ -242,9 +243,15 @@ function setEngineState(state, detail) {
     txt.textContent = "AUTH?";
     txt.style.color = "var(--amber)";
     banner.className = "auth show";
-    banner.innerHTML = `SPLASH_API_KEY mismatch — the engine rejected the dashboard's key (HTTP 401/403). ` +
-      `Check $SPLASH_API_KEY in the dashboard environment matches the engine's --api-key ` +
-      `(plist: <code>~/Library/LaunchAgents/ai.splash.serve.plist</code>), then restart the dashboard.`;
+    if (noKeySent) {
+      banner.innerHTML = `No API key was sent — the engine requires one and rejected the request (HTTP 401/403). ` +
+        `Set <code>$SPLASH_API_KEY</code> in the dashboard environment to the engine's ` +
+        `<code>--api-key</code> value (plist: <code>~/Library/LaunchAgents/ai.splash.serve.plist</code>), then restart the dashboard.`;
+    } else {
+      banner.innerHTML = `SPLASH_API_KEY mismatch — the engine rejected the dashboard's key (HTTP 401/403). ` +
+        `Check $SPLASH_API_KEY in the dashboard environment matches the engine's --api-key (plist: ` +
+        `<code>~/Library/LaunchAgents/ai.splash.serve.plist</code>), then restart the dashboard.`;
+    }
     document.body.classList.add("stale");
   } else {
     txt.textContent = "DOWN";
@@ -1684,7 +1691,7 @@ document.addEventListener("DOMContentLoaded", init);
  * between each column's two cards (top card height), and #gutLog above the
  * Log stream (height). A drag sets CSS
  * variables on <html> (defaults in index.html reproduce the original
- * 11fr/13fr and 1.2:1 / 1.4:1 layout) and saves fractions to localStorage;
+ * 1fr/2fr and 1.2:1 / 1.4:1 layout) and saves fractions to localStorage;
  * the <head> script restores them before first paint. Double-click a gutter
  * to reset it. Row gutters are inert in Full mode and next to a collapsed
  * card (CSS pointer-events), and all gutters hide in the one-column layout. */

@@ -455,7 +455,12 @@ class StatusProxy:
                 if code in (401, 403):
                     last = {"code": "auth",
                             "detail": "engine /status returned HTTP %d "
-                                      "(retried once)" % code}
+                                      "(retried once)" % code,
+                            "key_sent": bool(key)}
+                    if not key:
+                        # no Authorization header went out at all: this 401
+                        # is "no key sent", not a rejected key — say so
+                        last["detail"] += " (no key was sent)"
                     if attempt == 0:
                         time.sleep(1.0)  # tolerate the known one-off 401
                     continue

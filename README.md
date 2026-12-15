@@ -8,7 +8,7 @@ and a live log tail (`tail -f`-style).
 Works with any model Splash serves; developed against
 `incoai/Qwen3.8-27B-Splash` on a Mac Mini M4 Pro (macOS 27).
 
-![Splash Engine Dashboard — live view showing engine state, throughput, memory, latency histograms, and log stream](docs/screenshot.png)
+![Splash Engine Dashboard — docked layout with the log stream in the left column, plus engine state, throughput, memory, and latency histograms](docs/dashboard-docked.png)
 
 ## Requirements
 
@@ -18,9 +18,9 @@ Works with any model Splash serves; developed against
 
 ## Files
 
-- `dash.py` — backend. **Python 3 stdlib only** (no pip). Binds all
-  interfaces on `:8280` by default (pass `--host 127.0.0.1` for
-  loopback-only). The splash API key is proxied server-side and never sent
+- `dash.py` — backend. **Python 3 stdlib only** (no pip). Binds loopback
+  (`127.0.0.1:8280`) by default; pass `--host 0.0.0.0` to expose it on
+  the LAN. The splash API key is proxied server-side and never sent
   to the browser; the dashboard itself is unauthenticated, so bind it only
   to networks you trust (loopback, tailnet, or your home LAN). Routes:
   - `GET /` → `static/index.html`
@@ -30,6 +30,10 @@ Works with any model Splash serves; developed against
     `~/Library/Logs/splash/splash.out.log` **and** `splash.err.log` by
     default (`--log-out` / `--log-err` to change; incremental;
     rotation/truncation detected and survived; 15 s keepalive pings).
+  - `GET /api/version` → this checkout's update state vs its origin's
+    default branch (cached; `?refresh=1` starts a background re-check).
+  - `POST /api/update/install` → fast-forward pull + self-restart, only
+    from the dashboard's own page on its own machine (see Self-update).
 - `static/index.html` + `static/app.js` — the whole UI. Vanilla JS, no
   framework, no build step, hand-rolled bar charts.
 - `launchd/ai.splash.dash.plist` — LaunchAgent to run the dashboard under
@@ -89,6 +93,37 @@ the engine plist is picked up the next dashboard restart. If the key drifts
 between the two plists the dashboard shows an amber **SPLASH_API_KEY
 mismatch** banner (engine HTTP 401/403) rather than fake data.
 
+## Self-update
+
+The dashboard keeps itself current against its own git origin: a read-only
+`git fetch` of the origin's default branch (the branch `origin/HEAD` points
+at, `main` if that can't be read) into a remote-tracking ref, at startup
+(~5 s in) and every 6 h — it never touches the working tree. The GitHub
+glyph, compare links, and project name in the header are derived from that
+origin; if the checkout has no usable `origin`, they fall back to the
+upstream `rickhuizinga/splash-dashboard` repo.
+
+When the checkout is behind, the glyph turns amber with a badge
+(`update · N` or `diverged`) and links to the compare view. When the update
+is installable and the page is open on the dashboard's own machine, an
+**Install update** button appears next to it. Clicking it confirms, then
+the backend runs `git pull --ff-only origin <default-branch>`, exits, and
+the page reloads once the backend is back — under launchd (KeepAlive) the
+job restarts on the new code. Install is offered only when all of these
+hold:
+
+- the update is a clean fast-forward (behind, not diverged)
+- there are no local changes to tracked files
+- the checkout is on the origin's default branch
+- the dashboard runs under a launchd job with KeepAlive (otherwise a pull
+  would happen with nothing to restart it)
+
+The install endpoint additionally answers only `127.0.0.1`/`::1` requests
+that carry the dashboard's own custom header (a page on another site can't
+send it past the CORS preflight), so a visitor's browser can't trigger an
+install. `--no-update-check` disables the background check entirely (the
+glyph then reports "update check off").
+
 ## What it shows
 
 - **Header** — ready state, uptime (ticks every 1 s, client-computed from
@@ -128,7 +163,7 @@ mismatch** banner (engine HTTP 401/403) rather than fake data.
   the bottom by default. Collapse it, then click the thin control under
   Counters to dock it into the left stack. Collapse and reopen it from its
   title to return to full width.
-  [Screenshot with the log docked](docs/dashboard-docked.png).
+  [Screenshot of the default layout, log across the bottom](docs/screenshot.png).
 - **Fit on screen toggle** (header, persisted in `localStorage`): on = the
   default — the whole page fills the viewport with no vertical scroll and the
   four mid panels (Live state / Counters / Memory / Latency histograms)
