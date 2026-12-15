@@ -319,6 +319,7 @@ function renderHeader(p) {
   if (ins.model) {
     $("hModel").textContent = "— " + shortModel(ins.model);
     $("hModel").title = ins.model;
+    document.title = "Splash Engine — " + shortModel(ins.model);
   }
   if (ins.port != null) $("hPort").textContent = ins.port;
   if (ins.pid != null) $("hPid").textContent = ins.pid;
