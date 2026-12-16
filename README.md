@@ -8,7 +8,7 @@ and a live log tail (`tail -f`-style).
 Works with any model Splash serves; developed against
 `incoai/Qwen3.8-27B-Splash` on a Mac Mini M4 Pro (macOS 27).
 
-![Splash Engine Dashboard — docked layout with the log stream in the left column, plus engine state, throughput, memory, and latency histograms](docs/dashboard-docked.png)
+![Splash Engine Dashboard — default layout with the log stream across the bottom, plus live state, active requests, counters, memory/cache, and latency histograms](docs/screenshot.png)
 
 ## Requirements
 
