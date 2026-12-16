@@ -318,7 +318,11 @@ html.col-logwrap #logDockBtn{display:block}
    it applies before first paint. */
 html.full{height:auto}
 html.full body{height:auto;min-height:100vh}
-html.full .main{flex:0 1 auto;grid-template-rows:auto 0 auto;min-height:0}
+/* Full mode keeps the 8px row-gutter track (t_f0963d64): #gutLog itself is
+   display:none below, but the empty track IS the vertical spacing between
+   the metric cards and the Log stream box — a 0 track collapsed it and the
+   boxes touched. */
+html.full .main{flex:0 1 auto;grid-template-rows:auto 8px auto;min-height:0}
 html.full.log-left .main{grid-template-rows:auto}
 /* panel flex fractions live at ID specificity (#livePanel etc.), so the
    full-mode overrides must name the ids to win: natural content height,
