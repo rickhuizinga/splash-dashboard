@@ -30,10 +30,12 @@ Works with any model Splash serves; developed against
     `~/Library/Logs/splash/splash.out.log` **and** `splash.err.log` by
     default (`--log-out` / `--log-err` to change; incremental;
     rotation/truncation detected and survived; 15 s keepalive pings).
-  - `GET /api/version` → this checkout's update state vs its origin's
-    default branch (cached; `?refresh=1` starts a background re-check).
-  - `POST /api/update/install` → fast-forward pull + self-restart, only
-    from the dashboard's own page on its own machine (see Self-update).
+  - `GET /api/version` → this checkout's release state vs its origin
+    (latest `v*` tag vs the installed one; cached; `?refresh=1` starts a
+    background re-check).
+  - `POST /api/update/install` → check out the latest release tag +
+    self-restart, only from the dashboard's own page on its own machine
+    (see Self-update).
 - `static/index.html` + `static/app.js` — the whole UI. Vanilla JS, no
   framework, no build step, hand-rolled bar charts.
 - `launchd/ai.splash.dash.plist` — LaunchAgent to run the dashboard under
@@ -46,16 +48,23 @@ environment (an engine without auth, such as the one Splash.app starts,
 needs none: just run `python3 dash.py`). The key lives in
 the engine's LaunchAgent plist (`~/Library/LaunchAgents/ai.splash.serve.plist`,
 `EnvironmentVariables/SPLASH_API_KEY` — the same value as its `--api-key`
-flag). **Never hardcode it** — load it from the plist at launch:
+flag). **Never hardcode it** — load it from the plist at launch. Run the
+latest **release**, not `main` (which may be untested): after cloning,
+check out the newest `v*` tag — `git tag --sort=-v:refname | head -n1`
+resolves it dynamically, so these instructions don't go stale when a new
+release is cut:
 
 ```bash
 git clone https://github.com/rickhuizinga/splash-dashboard.git
 cd splash-dashboard
+git checkout "$(git tag --sort=-v:refname | head -n1)"   # e.g. v0.5.0
 export SPLASH_API_KEY=$(plutil -extract EnvironmentVariables.SPLASH_API_KEY raw ~/Library/LaunchAgents/ai.splash.serve.plist)
 python3 dash.py            # → http://127.0.0.1:8280
 ```
 
-Then open <http://127.0.0.1:8280>.
+Then open <http://127.0.0.1:8280>. (The checkout stays detached on the tag;
+see [Self-update](#self-update) — new releases are announced by their tag,
+and installing one just checks out the next tag.)
 
 ### Log files
 
@@ -95,28 +104,43 @@ mismatch** banner (engine HTTP 401/403) rather than fake data.
 
 ## Self-update
 
-The dashboard keeps itself current against its own git origin: a read-only
-`git fetch` of the origin's default branch (the branch `origin/HEAD` points
-at, `main` if that can't be read) into a remote-tracking ref, at startup
-(~5 s in) and every 6 h — it never touches the working tree. The GitHub
-glyph, compare links, and project name in the header are derived from that
-origin; if the checkout has no usable `origin`, they fall back to the
-upstream `rickhuizinga/splash-dashboard` repo.
+The dashboard keeps itself current against its own git origin — **on
+releases, not on pushes to `main`**: at startup (~5 s in) and every 6 h it
+does a read-only `git fetch --tags` of the origin (plus the default branch,
+for context), then compares two releases:
 
-When the checkout is behind, the glyph turns amber with a badge
-(`update · N` or `diverged`) and links to the compare view. When the update
-is installable and the page is open on the dashboard's own machine, an
-**Install update** button appears next to it. Clicking it confirms, then
-the backend runs `git pull --ff-only origin <default-branch>`, exits, and
-the page reloads once the backend is back — under launchd (KeepAlive) the
-job restarts on the new code. Install is offered only when all of these
-hold:
+- **latest release** — the highest `v<major>.<minor>.<patch>` tag the
+  checkout knows (the origin's, plus any local ones — an unpushed release
+  is installable too). Untagged WIP on `main`, and looser tag shapes
+  (rc/beta builds, `v1.0`), are never a release;
+- **installed release** — `git describe --tags --match 'v*' --abbrev=0
+  HEAD`, the newest `v*` tag that is an ancestor of HEAD (or none, when
+  HEAD sits before the first release).
 
-- the update is a clean fast-forward (behind, not diverged)
-- there are no local changes to tracked files
-- the checkout is on the origin's default branch
-- the dashboard runs under a launchd job with KeepAlive (otherwise a pull
-  would happen with nothing to restart it)
+The update badge appears **only when the latest release is newer than the
+installed one** — being behind `main` with no newer release keeps the
+glyph quiet. The header shows the installed release beside the project name
+(a `dev-<sha>` fallback when HEAD has no release tag), and the GitHub glyph
+links to the repo — or to the release page
+(`<repo>/releases/tag/<tag>`) when an update is available.
+
+When a new release is available, the glyph turns amber with a badge naming
+it (e.g. `v0.5.1`). When the update is installable and the page is open on
+the dashboard's own machine, an **Install update** button appears next to
+it. Clicking it confirms, then the backend runs `git fetch --tags` and
+`git checkout --detach <tag>` — **install delivers the tagged release and
+never pulls `main`** (which may be untested) — exits, and the page reloads
+once the backend is back; under launchd (KeepAlive) the job restarts on the
+tagged code. The checkout is left detached on the tag; the tags are the
+source of truth, so the next release is just the next tag. Install is
+offered only when all of these hold:
+
+- a newer release exists (the latest `v*` tag is newer than the installed
+  one)
+- there are no local changes to tracked files (untracked files are fine)
+- the dashboard runs under a launchd job with KeepAlive (otherwise
+  checking out the tag would leave the old code running with nothing to
+  restart it)
 
 The install endpoint additionally answers only `127.0.0.1`/`::1` requests
 that carry the dashboard's own custom header (a page on another site can't
@@ -127,8 +151,9 @@ glyph then reports "update check off").
 ## What it shows
 
 - **Header** — ready state, uptime (ticks every 1 s, client-computed from
-  `instance.started_at`), pid, port, engine and schema versions, context window,
-  and device details.
+  `instance.started_at`), pid, port, engine and schema versions, the
+  installed dashboard release (its `v*` tag, `dev-<sha>` when untagged),
+  context window, and device details.
 - **6 KPI cards** (5 s refresh, 2 s backend cache): decode tok/s, draft
   acceptance, cache hit, prefill tok/s, TTFT p50, ITL p50 — with ▲/▼ delta
   vs last poll and humanized values ("8.0m", "273ms"). Cache hit shows the

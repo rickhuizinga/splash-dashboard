@@ -495,16 +495,50 @@ UPSTREAM_URL = "https://github.com/rickhuizinga/splash-dashboard"
 UPDATE_INTERVAL = 6 * 3600       # seconds between background update checks
 UPDATE_MIN_GAP = 60              # rate limit for ?refresh=1
 
+RELEASE_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+
+
+def release_key(tag):
+    """Sortable key for a release tag — exactly v<major>.<minor>.<patch>,
+    e.g. v0.5.0 — or None for anything else. Anything looser is NOT a
+    release: prerelease/build suffixes (v1.0.0-rc1, v1.0.0+build) are
+    untested, short forms (v1, v1.0) are not this project's tag shape, and
+    non-version names (main, v2-beta-foo) don't count either. The gate must
+    only ever offer tested releases, so strict is deliberate."""
+    m = RELEASE_TAG_RE.match(tag or "")
+    if not m:
+        return None
+    return tuple(int(n) for n in m.groups())
+
+
+def latest_release(tags):
+    """Highest semver v* tag in an iterable of tag names, or None if it
+    contains no release tag."""
+    best, best_key = None, None
+    for t in tags:
+        k = release_key(t)
+        if k is not None and (best_key is None or k > best_key):
+            best, best_key = t, k
+    return best
+
 
 class UpdateChecker:
-    """Is this checkout behind its origin's default branch?
+    """Is a new RELEASE available for this checkout?
 
-    Read-only: `git fetch` of the default branch into its remote-tracking ref,
-    then commit counts. Runs at startup and every UPDATE_INTERVAL; the result
-    is cached for GET /api/version. install() fast-forwards the checkout
-    (`git pull --ff-only`) only when it is safe: behind (not diverged), no
-    local edits to tracked files, on the default branch, and running under
-    launchd, so exiting gets the new code started by KeepAlive.
+    Release-driven (not push-driven): a read-only `git fetch --tags` of the
+    origin (plus the default branch, for context), then compare the latest
+    release — the highest semver `v*` tag the origin or a local tag provides
+    — with the installed release, `git describe --tags --match 'v*'
+    --abbrev=0 HEAD` (the newest v* tag that is an ancestor of HEAD; none
+    when HEAD has no release ancestor). state is "update" only when the
+    latest release is newer than the installed one; being behind `main` with
+    no newer release stays "current". Runs at startup and every
+    UPDATE_INTERVAL; the result is cached for GET /api/version.
+    install() checks out the latest release tag (`git checkout --detach
+    <tag>`) — never `main`, which may be untested WIP — only when it is
+    safe: a newer release exists, no local edits to tracked files, and
+    running under launchd, so exiting gets the tagged code started by
+    KeepAlive.
 
     The git check itself is network I/O (~1 s on a good origin, up to ~90 s
     on a dead one), so it always runs on a background thread and no lock is
@@ -521,6 +555,9 @@ class UpdateChecker:
         self._last = ({"state": "unknown", "reason": "not checked yet"} if enabled
                       else {"state": "disabled", "reason": "update check disabled"})
         self._last["repo_url"] = self._repo_url()
+        # Local-only (no network): the header can show the installed release
+        # before the first background check has run.
+        self._last["installed_version"] = self._installed_version()
         self._checked_at = 0.0      # when the current/latest check started
         self._last_done = 0.0       # when the latest check finished
         self._checking = False      # a git check is running in the background
@@ -665,6 +702,32 @@ class UpdateChecker:
         except Exception:
             return False
 
+    def _local_release(self):
+        """The release this checkout is at: the newest v* tag that is an
+        ancestor of HEAD (`git describe --tags --match 'v*' --abbrev=0
+        HEAD`), or None when HEAD has no release-tag ancestor (before the
+        first release, or untagged WIP after one). Local only — no
+        network. describe's --match is a loose glob, so the result is
+        validated against the strict release shape (a looser ancestor tag
+        counts as no release)."""
+        rc, tag, _ = self._git("describe", "--tags", "--abbrev=0",
+                               "--match", "v*", "HEAD")
+        if rc == 0 and tag and release_key(tag) is not None:
+            return tag
+        return None
+
+    def _installed_version(self, head=""):
+        """Display value for the header: the installed release tag, or a
+        'dev-<short-sha>' fallback when HEAD has no release ancestor, or
+        'unknown' when HEAD can't be resolved. Never empty — the header
+        must never show a blank."""
+        rel = self._local_release()
+        if rel:
+            return rel
+        if not head:
+            _, head, _ = self._git("rev-parse", "HEAD")
+        return "dev-" + head[:7] if head else "unknown"
+
     def _repo_url(self):
         rc, url, _ = self._git("config", "--get", "remote.origin.url")
         if rc != 0 or not url:
@@ -745,58 +808,112 @@ class UpdateChecker:
         out = {"repo_url": url, "checked_at": time.time()}
         rc, _, _ = self._git("rev-parse", "--is-inside-work-tree")
         if rc != 0:
-            return dict(out, state="unknown", reason="not a git checkout")
+            return dict(out, state="unknown", reason="not a git checkout",
+                        installed_version=self._installed_version())
         _, head, _ = self._git("rev-parse", "HEAD")
         _, branch, _ = self._git("rev-parse", "--abbrev-ref", "HEAD")
         _, dirty, _ = self._git("status", "--porcelain", "--untracked-files=no")
+        current = self._local_release()
         rc, sym, _ = self._git("ls-remote", "--symref", "origin", "HEAD", timeout=30)
         m = re.search(r"ref: refs/heads/(\S+)\s+HEAD", sym) if rc == 0 else None
         default = m.group(1) if m else "main"
-        rc, _, err = self._git("fetch", "--quiet", "--no-tags", "origin",
+        # Tags first (the gate), then the default branch (context only:
+        # behind/ahead counts for tooltips — they no longer drive state).
+        rc, _, err = self._git("fetch", "--quiet", "--tags", "origin",
                                "+refs/heads/%s:refs/remotes/origin/%s" % (default, default),
                                timeout=60)
         out.update(local=head, local_short=head[:7], branch=branch,
-                   dirty=bool(dirty), default_branch=default)
+                   dirty=bool(dirty), default_branch=default,
+                   current_release=current,
+                   installed_version=current if current
+                   else (self._installed_version(head) if head else "unknown"))
         if rc != 0:
             return dict(out, state="unknown",
                         reason="could not reach origin: %s" % (err.splitlines() or ["?"])[-1])
-        _, remote, _ = self._git("rev-parse", "refs/remotes/origin/" + default)
-        _, behind, _ = self._git("rev-list", "--count", "HEAD..refs/remotes/origin/" + default)
-        _, ahead, _ = self._git("rev-list", "--count", "refs/remotes/origin/%s..HEAD" % default)
-        behind, ahead = int(behind or 0), int(ahead or 0)
-        state = ("diverged" if behind and ahead else "update" if behind
-                 else "ahead" if ahead else "current")
+        # All v* tags the checkout knows — the origin's (just fetched) plus
+        # any local ones (an unpushed release is installable too; a tag
+        # deleted upstream lingers until it is deleted here).
+        rc, taglist, _ = self._git("tag", "-l", "v*")
+        latest = latest_release([t for t in taglist.splitlines() if t.strip()])
+        _, remote, _ = self._git("rev-parse", "--verify",
+                                 "refs/remotes/origin/" + default)
+        behind = ahead = None
+        if remote:
+            _, b, _ = self._git("rev-list", "--count",
+                                "HEAD..refs/remotes/origin/" + default)
+            _, a, _ = self._git("rev-list", "--count",
+                                "refs/remotes/origin/%s..HEAD" % default)
+            behind, ahead = int(b or 0), int(a or 0)
+        out.update(latest_release=latest,
+                   remote=remote or None,
+                   remote_short=remote[:7] if remote else None,
+                   behind=behind, ahead=ahead)
+        if latest is None:
+            state, reason = "current", "no v* release tags yet — nothing to install"
+        elif current is None or release_key(latest) > release_key(current):
+            state, reason = "update", "new release available: %s" % latest
+        else:
+            state, reason = "current", "up to date (latest release %s)" % latest
+        # Informational context for the tooltip: where HEAD sits relative to
+        # the default branch (release state never depends on it).
+        if behind and ahead:
+            reason += " · %d ahead / %d behind %s" % (ahead, behind, default)
+        elif behind:
+            reason += " · %d commit%s behind %s (no newer release)" % (
+                behind, "" if behind == 1 else "s", default)
+        out["release_url"] = ("%s/releases/tag/%s" % (url, latest)) if latest else None
         why_not = []
         if state != "update":
-            why_not.append("not a fast-forward update" if state == "diverged" else "nothing to install")
+            why_not.append("no newer release to install" if state == "current"
+                           else "update state unknown")
         if dirty:
             why_not.append("local changes to tracked files")
-        if branch != default:
-            why_not.append("checked out on '%s', not '%s'" % (branch, default))
         if not self.under_launchd():
-            why_not.append("not running under launchd (restart it yourself after pulling)")
-        return dict(out, state=state, remote=remote, remote_short=remote[:7],
-                    behind=behind, ahead=ahead,
-                    compare_url=("%s/compare/%s...%s" % (url, head[:12], remote[:12])
-                                 if behind else "%s/commits/%s" % (url, default)),
+            why_not.append("not running under launchd (check out the tag manually instead)")
+        return dict(out, state=state, reason=reason,
                     can_install=state == "update" and not why_not,
                     not_installable=why_not,
-                    install_cmd="git -C %s pull --ff-only origin %s" % (self.repo_dir, default))
+                    install_cmd="git -C %s fetch --tags origin && "
+                                "git -C %s checkout --detach %s"
+                                % (self.repo_dir, self.repo_dir, latest or "vX.Y.Z"))
 
     def install(self):
-        """Fast-forward and exit (launchd restarts us). Returns a result dict."""
+        """Check out the latest release tag and exit (launchd restarts us).
+
+        The checkout is detached at the tag's commit — install never pulls
+        the default branch (main may be untested WIP). Guards (all enforced
+        by can_install before any change): a newer release than the
+        installed one exists, the working tree has no local changes to
+        tracked files, and the dashboard runs under a launchd job with
+        KeepAlive so that exiting restarts it on the tagged code. The
+        endpoint itself answers only loopback requests carrying the
+        dashboard's custom header (see Handler.do_POST).
+        """
         info = self.check_sync()
         if not info.get("can_install"):
-            return {"ok": False, "detail": "; ".join(info.get("not_installable") or [info.get("reason", "?")])}
-        rc, out, err = self._git("pull", "--ff-only", "--quiet", "origin",
-                                 info["default_branch"], timeout=120)
+            return {"ok": False,
+                    "detail": "; ".join(info.get("not_installable")
+                                        or [info.get("reason", "?")])}
+        tag = info["latest_release"]
+        rc, out_s, err = self._git("checkout", "--detach", "--quiet", tag,
+                                   timeout=60)
         if rc != 0:
-            return {"ok": False, "detail": "git pull failed: %s" % (err or out)}
+            return {"ok": False,
+                    "detail": "git checkout %s failed: %s" % (tag, err or out_s)}
         _, head, _ = self._git("rev-parse", "HEAD")
+        _, tagsha, _ = self._git("rev-parse", tag + "^{}")
+        if not head or head != tagsha:
+            # Should be impossible after a clean checkout; never restart on
+            # an unverified checkout.
+            return {"ok": False,
+                    "detail": "checkout did not land on %s (HEAD %s != tag %s)"
+                              % (tag, head[:7] if head else "?",
+                                 tagsha[:7] if tagsha else "?")}
         # Give the response time to flush, then exit; KeepAlive restarts us
-        # on the new code (static files are already live).
+        # on the tagged code (static files are already live).
         threading.Timer(1.0, lambda: os._exit(0)).start()
-        return {"ok": True, "installed": head[:7], "restarting": True}
+        return {"ok": True, "installed": tag, "installed_sha": head[:7],
+                "restarting": True}
 
     def start(self):
         if not self.enabled:

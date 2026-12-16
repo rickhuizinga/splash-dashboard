@@ -1792,10 +1792,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
 /* ---------------- dashboard repo link + update indicator ------------------
  * GET /api/version: the backend's cached check of this checkout against its
- * git origin (read-only fetch at startup and every 6 h). The GitHub glyph
- * links to the repo; when the checkout is behind, it turns amber with a
- * badge and links to the compare view. "Install update" appears only when
- * the backend says the update is installable AND this page was opened on the
+ * git origin (read-only tag fetch at startup and every 6 h). Release-gated:
+ * the badge fires only when a NEWER RELEASE (highest v* tag) exists than the
+ * one installed, never on pushes to main. The GitHub glyph links to the
+ * repo, or to the release page when an update is available; it turns amber
+ * with a badge naming the release. "Install update" appears only when the
+ * backend says the update is installable AND this page was opened on the
  * dashboard's own machine (the backend enforces both). */
 const UPD_POLL_MS = 30 * 60 * 1000;
 
@@ -1808,6 +1810,15 @@ function renderVersion(v) {
   const a = $("repoLink"), badge = $("updBadge"), btn = $("updInstall");
   if (!a) return;
   const url = v.repo_url || a.href;
+  const dash = $("hDashVersion");
+  if (dash) {
+    // Installed dashboard release (the v* tag HEAD is on; "dev-<sha>" when
+    // HEAD has no release ancestor) — beside the engine/schema versions.
+    dash.textContent = v.installed_version || "—";
+    dash.title = v.installed_version
+      ? "Installed splash-dashboard release (git tag " + v.installed_version + ")"
+      : "Installed splash-dashboard version unknown";
+  }
   const at = v.local_short ? ` @ ${v.local_short}${v.dirty ? " (local changes)" : ""}` : "";
   const proj = $("hProject");
   if (proj) {
@@ -1816,24 +1827,27 @@ function renderVersion(v) {
     proj.title = `dashboard ${proj.textContent}${at}` +
       (v.branch && v.default_branch && v.branch !== v.default_branch ? ` on branch ${v.branch}` : "");
   }
-  a.classList.toggle("upd", v.state === "update" || v.state === "diverged");
+  a.classList.toggle("upd", v.state === "update");
   badge.hidden = true;
   btn.hidden = true;
-  if (v.state === "update" || v.state === "diverged") {
-    a.href = v.compare_url || url;
-    badge.textContent = v.state === "update" ? `update · ${v.behind}` : "diverged";
+  if (v.state === "update" && v.latest_release) {
+    // The badge names the release and links to its page — never a commit
+    // count against main (main may be untested WIP).
+    a.href = v.release_url || url;
+    badge.textContent = v.latest_release;
     badge.hidden = false;
     const how = v.can_install
       ? "Use Install update, or run:"
       : "To install" + ((v.not_installable || []).length ? ` (${v.not_installable.join("; ")})` : "") + ", run:";
-    a.title = `splash-dashboard${at}: ${v.behind} new commit${v.behind === 1 ? "" : "s"} on ` +
-      `${v.default_branch} (${v.local_short} → ${v.remote_short}). Click to see what changed.\n` +
+    a.title = `splash-dashboard${at}: release ${v.latest_release} available ` +
+      `(installed ${v.current_release || "no release"}). Click to view the release.\n` +
       `${how}\n${v.install_cmd}`;
     btn.hidden = !(v.can_install && v.local_request);
   } else {
     a.href = url;
-    const note = {current: "up to date", ahead: `ahead of ${v.default_branch || "origin"}`,
-                  disabled: "update check off", unknown: v.reason || "update status unknown"}[v.state] || "";
+    const note = {current: "up to date" + (v.latest_release ? ` (latest release ${v.latest_release})` : ""),
+                  disabled: "update check off",
+                  unknown: v.reason || "update status unknown"}[v.state] || "";
     a.title = `splash-dashboard on GitHub${at}${note ? " · " + note : ""}`;
   }
 }
@@ -1842,9 +1856,11 @@ async function installUpdate() {
   const btn = $("updInstall");
   let v;
   try { v = await fetchVersion(true); } catch (e) { return; }
-  if (!v.can_install) { renderVersion(v); return; }
-  if (!window.confirm(`Install ${v.behind} new commit${v.behind === 1 ? "" : "s"} ` +
-                      `(${v.local_short} → ${v.remote_short}) and restart the dashboard?`)) return;
+  if (!v.can_install || !v.latest_release) { renderVersion(v); return; }
+  const from = v.current_release
+    ? `${v.current_release} @ ${v.local_short}` : v.local_short;
+  if (!window.confirm(`Install release ${v.latest_release} (replaces ${from}) ` +
+                      `and restart the dashboard?`)) return;
   btn.disabled = true;
   btn.textContent = "Installing…";
   try {
@@ -1852,7 +1868,7 @@ async function installUpdate() {
     const res = await r.json();
     if (!res.ok) throw new Error(res.detail || "install failed");
     btn.textContent = "Restarting…";
-    const target = res.installed;
+    const target = res.installed_sha || res.installed;
     for (let i = 0; i < 30; i++) {        // wait for the restarted backend
       await new Promise((ok) => setTimeout(ok, 1000));
       try {
