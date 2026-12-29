@@ -631,9 +631,7 @@ function renderMemory(p) {
  * counter is non-zero (no healthy-noise rows). Counters are engine-lifetime. */
 function ssdEnabled(p) {
   const disk = p.disk;
-  const spill = p.kv_spill;
   if (!disk || typeof disk !== "object") return false;
-  if (!spill || typeof spill !== "object") return false;
   const cap = disk.capacity_bytes || disk.limit_bytes;
   return typeof cap === "number" && Number.isFinite(cap) && cap > 0;
 }
