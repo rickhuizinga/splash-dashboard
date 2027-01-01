@@ -480,12 +480,32 @@ function renderLive(p) {
   ]);
   $("activeReqB").innerHTML = renderActiveRequests(p);
   const db = m.current_decode_batch || {};
-  $("dbatchT").innerHTML = db.valid ? rows([
-    ["width", fmtInt(db.width)],
-    ["output tok", fmtInt(db.output_tokens)],
-    ["drafted / accepted", `${fmtInt(db.drafted_tokens)} / ${fmtInt(db.accepted_draft_tokens)}`],
-    ["rate", (db.tokens_per_second != null ? db.tokens_per_second.toFixed(1) : "—") + " tok/s"],
-  ]) : '<tr><td class="k">no active decode batch</td></tr>';
+  if (db.valid) {
+    // Schema <= 8: preserve the original current-batch snapshot.
+    $("dbatchT").innerHTML = rows([
+      ["width", fmtInt(db.width)],
+      ["output tok", fmtInt(db.output_tokens)],
+      ["drafted / accepted", `${fmtInt(db.drafted_tokens)} / ${fmtInt(db.accepted_draft_tokens)}`],
+      ["rate", (db.tokens_per_second != null ? db.tokens_per_second.toFixed(1) : "—") + " tok/s"],
+    ]);
+  } else if (p.schema_version >= 9) {
+    // Schema 9 removed the per-batch snapshot. These values are engine
+    // aggregates, not a live batch width or a per-request speed.
+    // draft_acceptance_rate is a 0–1 ratio (confirmed against the live
+    // accepted/drafted token counts), so fmtPct applies the percent scale.
+    $("dbatchT").innerHTML = rows([
+      ["decoding requests", fmtInt(sc.decoding)],
+      ["aggregate decode tok/s (since start)",
+       m.decode_tokens_per_second != null
+         ? m.decode_tokens_per_second.toFixed(1) + " tok/s" : "—"],
+      ["drafted / accepted tokens (since start)",
+       `${fmtInt(m.drafted_tokens)} / ${fmtInt(m.accepted_draft_tokens)}`],
+      ["draft acceptance rate (since start)", fmtPct(m.draft_acceptance_rate)],
+      ["output tokens (since start)", fmtInt(m.decode_output_tokens)],
+    ]);
+  } else {
+    $("dbatchT").innerHTML = '<tr><td class="k">no active decode batch</td></tr>';
+  }
 }
 
 function renderCounters(p) {
