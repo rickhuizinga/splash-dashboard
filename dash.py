@@ -67,6 +67,111 @@ ENGINE_TIMEOUT = 5.0             # seconds per /status fetch
 TAIL_TICK = 0.5                  # seconds between log-file polls
 
 
+class ConfigError(ValueError):
+    """A dashboard configuration file is invalid."""
+
+
+ENGINE_FIELDS = ("id", "name", "host", "port", "log_out", "log_err")
+
+
+def _config_string(entry, field, index, allow_empty=False):
+    value = entry.get(field)
+    if not isinstance(value, str) or (not allow_empty and not value.strip()):
+        raise ConfigError("engines[%d].%s must be %s"
+                          % (index, field, "a string" if allow_empty
+                             else "a non-empty string"))
+    return value
+
+
+def validate_config(data):
+    """Validate and return a normalized multi-engine configuration.
+
+    The config file is JSON, so all checks here intentionally use only
+    stdlib types. Empty log paths are allowed: they disable that stream, just
+    as --log-out/--log-err '' does in legacy mode.
+    """
+    if not isinstance(data, dict):
+        raise ConfigError("config root must be a JSON object")
+    if "default" not in data:
+        raise ConfigError("config is missing required field 'default'")
+    default = data["default"]
+    if not isinstance(default, str) or not default.strip():
+        raise ConfigError("config default must be a non-empty string")
+    raw_engines = data.get("engines")
+    if not isinstance(raw_engines, list) or not raw_engines:
+        raise ConfigError("config engines must be a non-empty list")
+
+    engines = []
+    seen = set()
+    for index, raw in enumerate(raw_engines):
+        if not isinstance(raw, dict):
+            raise ConfigError("engines[%d] must be a JSON object" % index)
+        missing = [field for field in ENGINE_FIELDS if field not in raw]
+        if missing:
+            raise ConfigError("engines[%d] missing required field(s): %s"
+                              % (index, ", ".join(missing)))
+        engine = {}
+        for field in ("id", "name", "host"):
+            engine[field] = _config_string(raw, field, index)
+        port = raw["port"]
+        if isinstance(port, bool) or not isinstance(port, int) \
+                or not 1 <= port <= 65535:
+            raise ConfigError("engines[%d].port must be an integer from 1 to 65535"
+                              % index)
+        engine["port"] = port
+        for field in ("log_out", "log_err"):
+            engine[field] = _config_string(raw, field, index, allow_empty=True)
+        # Optional display model ID (the canonical served model name) for
+        # the header and tooltips; older configs fall back to the engine name.
+        if "model" in raw:
+            if not isinstance(raw["model"], str):
+                raise ConfigError("engines[%d].model must be a string" % index)
+            engine["model"] = raw["model"]
+        # A record is optional for parity with the legacy --engine-record
+        # flag; it is not part of the public status response.
+        if "record" in raw:
+            if not isinstance(raw["record"], str):
+                raise ConfigError("engines[%d].record must be a string" % index)
+            engine["record"] = raw["record"]
+        if engine["id"] in seen:
+            raise ConfigError("duplicate engine id %r" % engine["id"])
+        seen.add(engine["id"])
+        engines.append(engine)
+
+    if default not in seen:
+        raise ConfigError("default engine %r is not in engines" % default)
+    return {"default": default, "engines": engines}
+
+
+def load_config(path):
+    """Read and validate --config JSON, raising ConfigError on any bad input."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ConfigError("could not read config %s: %s" % (path, e))
+    return validate_config(data)
+
+
+def _normalize_engine_paths(engines):
+    """Return engine copies with user-home paths expanded for local use.
+
+    Validation deliberately returns the paths from the config unchanged. Do
+    this copy-and-normalize step only when main() is about to start the
+    proxies and tailers, so callers can still reuse the validated config.
+    Empty log paths continue to disable their respective streams.
+    """
+    normalized = []
+    for raw in engines:
+        engine = dict(raw)
+        for field in ("log_out", "log_err"):
+            engine[field] = os.path.expanduser(engine[field]) if engine[field] else ""
+        if engine.get("record"):
+            engine["record"] = os.path.expanduser(engine["record"])
+        normalized.append(engine)
+    return normalized
+
+
 # --------------------------------------------------------------------------
 # Log following
 # --------------------------------------------------------------------------
@@ -930,6 +1035,14 @@ class UpdateChecker:
 class Handler(BaseHTTPRequestHandler):
     server_version = "splash-dash/1.1"
     protocol_version = "HTTP/1.1"
+    # Populated once in main() before the threaded server starts. Each engine
+    # has independent proxy and broadcaster state; the default aliases are
+    # retained for compatibility with code that used the old single-engine
+    # handler attributes.
+    PROXIES = {}
+    TAILERS = {}
+    ENGINES = []
+    DEFAULT_ENGINE = "default"
     PROXY = None
     TAILER = None
     UPDATER = None
@@ -973,14 +1086,52 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/app.js":
             self._send_static("app.js")
         elif u.path == "/api/status":
-            try:
-                res = self.PROXY.fetch()
-            except Exception as e:  # defensive: proxy must not crash
-                res = {"ok": False,
-                       "payload": {"code": "engine_down",
-                                   "detail": "proxy error: %s" % e}}
-            res["ts"] = time.time()
-            self._send_json(res)
+            entries = []
+            for engine in self.ENGINES:
+                engine_id = engine["id"]
+                proxy = self.PROXIES.get(engine_id)
+                try:
+                    if proxy is None:
+                        raise RuntimeError("no status proxy configured")
+                    res = proxy.fetch()
+                    ok = bool(res.get("ok"))
+                    payload = res.get("payload")
+                except Exception as e:  # defensive: proxy must not crash
+                    ok = False
+                    payload = {"code": "engine_down",
+                               "detail": "proxy error: %s" % e}
+                entries.append({
+                    "id": engine_id,
+                    "name": engine["name"],
+                    "model": engine.get("model") or engine["name"],
+                    "host": engine["host"],
+                    "port": engine["port"],
+                    "log_out": engine.get("log_out", ""),
+                    "log_err": engine.get("log_err", ""),
+                    "ok": ok,
+                    "payload": payload,
+                    "ts": time.time(),
+                })
+            default_entry = next(
+                (entry for entry in entries if entry["id"] == self.DEFAULT_ENGINE),
+                None)
+            if default_entry is None and entries:
+                default_entry = entries[0]
+            if default_entry is None:
+                default_entry = {
+                    "ok": False,
+                    "payload": {"code": "engine_down",
+                                "detail": "no engines configured"},
+                    "ts": time.time(),
+                }
+            # Legacy clients read the top-level fields, while newer clients
+            # use the engine entries. Keep both views on the same default
+            # engine (and on the same timestamp) whenever one is available.
+            self._send_json({"ts": default_entry["ts"],
+                             "ok": default_entry["ok"],
+                             "payload": default_entry["payload"],
+                             "default": self.DEFAULT_ENGINE,
+                             "engines": entries})
         elif u.path == "/api/log":
             self._sse(parse_qs(u.query))
         elif u.path == "/api/version":
@@ -1012,6 +1163,21 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(res, 200 if res.get("ok") else 409)
 
     def _sse(self, query):
+        engine_id = query.get("engine", [self.DEFAULT_ENGINE])[0]
+        engine = next((e for e in self.ENGINES if e["id"] == engine_id), None)
+        if engine is None:
+            # This must happen before send_response(): clients receive a JSON
+            # error, rather than an SSE response that later turns into a 400.
+            self._send_json({"error": "unknown engine", "engine": engine_id}, 400)
+            return
+        tailer = self.TAILERS.get(engine_id)
+        if tailer is None:
+            self._send_json({"error": "log tailer not configured",
+                             "engine": engine_id}, 500)
+            return
+        self._sse_engine_id = engine_id
+        self._sse_engine_name = engine["name"]
+
         q = query.get("since", ["tail:200"])[0]
         try:
             n = max(0, int(q[5:] if q.lower().startswith("tail:") else q))
@@ -1026,7 +1192,7 @@ class Handler(BaseHTTPRequestHandler):
         cid = None
         try:
             self._sse_write({"type": "open", "ts": time.time()})
-            cid, q_, seed = self.TAILER.add_client_seeded(n)
+            cid, q_, seed = tailer.add_client_seeded(n)
             for item in seed:
                 self._sse_write(item)
             while True:
@@ -1040,9 +1206,15 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             if cid is not None:
-                self.TAILER.remove_client(cid)
+                tailer.remove_client(cid)
 
     def _sse_write(self, item):
+        # Add the routing identity at the response boundary as well as in the
+        # broadcaster. This covers open/ping items and any future event types.
+        item = dict(item)
+        item["engine"] = getattr(self, "_sse_engine_id", item.get("engine", "default"))
+        item["engine_name"] = getattr(self, "_sse_engine_name",
+                                      item.get("engine_name", "Splash"))
         etype = item.get("type", "log")
         self.wfile.write(b"event: " + etype.encode() + b"\n")
         self.wfile.write(b"data: " + json.dumps(item, ensure_ascii=False).encode("utf-8")
@@ -1053,18 +1225,27 @@ class Handler(BaseHTTPRequestHandler):
 # --------------------------------------------------------------------------
 # Log reader thread
 # --------------------------------------------------------------------------
-def start_tailer(log_out=LOG_OUT, log_err=LOG_ERR):
+def start_tailer(log_out=LOG_OUT, log_err=LOG_ERR,
+                 engine_id="default", engine_name="Splash"):
     # An empty path disables that stream (e.g. an engine started by another
     # manager that writes a single log file).
     tails = [FileTail(name, path) for name, path in (("out", log_out), ("err", log_err)) if path]
     tailer = LogBroadcaster(tails)
+
+    def emit(item):
+        # Keep the identity on buffered items too, so a client that joins
+        # later receives exactly the same tagged events as a live client.
+        item["engine"] = engine_id
+        item["engine_name"] = engine_name
+        tailer.broadcast(item)
+
     # Seed: last 500 lines of the live out file + last 100 of the live err
     # file, then follow from the end.
     for ft in tails:
         live = ft.resolve_live(require_content=False) or ft.base
         for ln in FileTail.read_last_n(live, 500 if ft.name == "out" else 100):
-            tailer.broadcast({"type": "log", "file": ft.name, "line": ln,
-                              "ts": time.time()})
+            emit({"type": "log", "file": ft.name, "line": ln,
+                  "ts": time.time()})
         ft.open(live, from_end=True)
 
     def run():
@@ -1078,19 +1259,20 @@ def start_tailer(log_out=LOG_OUT, log_err=LOG_ERR):
                     lines, events = [], []
                 for ev in events:
                     if ev[0] == "truncated":
-                        tailer.broadcast({"type": "rotation", "file": ft.name,
-                                          "truncated": True, "ts": time.time()})
+                        emit({"type": "rotation", "file": ft.name,
+                              "truncated": True, "ts": time.time()})
                     elif ev[0] == "reopened":
                         _, old, new = ev
-                        tailer.broadcast({"type": "rotation", "file": ft.name,
-                                          "from": old, "to": new,
-                                          "ts": time.time()})
+                        emit({"type": "rotation", "file": ft.name,
+                              "from": old, "to": new,
+                              "ts": time.time()})
                 for ln in lines:
-                    tailer.broadcast({"type": "log", "file": ft.name,
-                                      "line": ln, "ts": time.time()})
+                    emit({"type": "log", "file": ft.name,
+                          "line": ln, "ts": time.time()})
             time.sleep(TAIL_TICK)
 
-    t = threading.Thread(target=run, daemon=True, name="log-tailer")
+    t = threading.Thread(target=run, daemon=True,
+                         name="log-tailer-%s" % engine_id)
     t.start()
     return tailer
 
@@ -1101,6 +1283,9 @@ def main():
     ap.add_argument("--host", default=BIND_HOST,
                     help="bind address (default 127.0.0.1 — localhost only; "
                          "keep it that way, the engine key is proxied here)")
+    ap.add_argument("--config", default=None, metavar="PATH",
+                    help="JSON multi-engine configuration (legacy flags are "
+                         "used when omitted)")
     ap.add_argument("--engine-host", default=ENGINE_HOST)
     ap.add_argument("--engine-port", type=int, default=ENGINE_PORT)
     ap.add_argument("--log-out", default=LOG_OUT, metavar="PATH",
@@ -1117,23 +1302,63 @@ def main():
                     help="don't check the dashboard's git origin for updates "
                          "(the check is a read-only `git fetch` every 6 h)")
     args = ap.parse_args()
+
+    try:
+        if args.config is not None:
+            config = load_config(os.path.expanduser(args.config))
+            default = config["default"]
+            engines = config["engines"]
+        else:
+            # Legacy flags describe exactly one engine. Keep the old flags and
+            # record-file behavior, but expose it through the new API shape.
+            default = "default"
+            engines = [{
+                "id": "default", "name": "Splash",
+                "host": args.engine_host, "port": args.engine_port,
+                "log_out": args.log_out, "log_err": args.log_err,
+                "record": args.engine_record,
+            }]
+    except ConfigError as e:
+        ap.error(str(e))
+
+    # Expand paths only after validation, and never mutate the parsed config
+    # object (useful to callers that reuse it in tests or other tooling).
+    engines = _normalize_engine_paths(engines)
+
+    proxies = {}
+    tailers = {}
+    for engine in engines:
+        engine_id = engine["id"]
+        proxies[engine_id] = StatusProxy(
+            host=engine["host"], port=engine["port"],
+            record=engine.get("record"))
+        tailers[engine_id] = start_tailer(
+            engine["log_out"], engine["log_err"],
+            engine_id=engine_id, engine_name=engine["name"])
+
+    # Assign all handler state before serve_forever(): request threads only
+    # read these mappings, while each proxy/broadcaster has its own lock.
+    Handler.ENGINES = engines
+    Handler.DEFAULT_ENGINE = default
+    Handler.PROXIES = proxies
+    Handler.TAILERS = tailers
+    Handler.PROXY = proxies[default]
+    Handler.TAILER = tailers[default]
     Handler.UPDATER = UpdateChecker(enabled=not args.no_update_check)
     Handler.UPDATER.start()
-    Handler.PROXY = StatusProxy(host=args.engine_host, port=args.engine_port,
-                                record=os.path.expanduser(args.engine_record)
-                                if args.engine_record else None)
-    Handler.TAILER = start_tailer(os.path.expanduser(args.log_out) if args.log_out else "",
-                                  os.path.expanduser(args.log_err) if args.log_err else "")
+
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True
-    if args.engine_record:
-        engine = "from record %s" % args.engine_record
-        key = "from the record"
+    engine_desc = ", ".join(
+        "%s (%s) %s:%d%s" % (engine["id"], engine["name"], engine["host"],
+                             engine["port"], ENGINE_PATH)
+        for engine in engines)
+    if any(engine.get("record") for engine in engines):
+        key = "from engine record(s)"
     else:
-        engine = "%s:%d%s" % (args.engine_host, args.engine_port, ENGINE_PATH)
         key = "loaded from $SPLASH_API_KEY" if API_KEY else "none (engine without auth)"
-    sys.stderr.write("[dash] splash-dash listening on http://%s:%d (engine %s, key %s)\n"
-                     % (args.host, args.port, engine, key))
+    sys.stderr.write("[dash] splash-dash listening on http://%s:%d (engines %s, key %s)\n"
+                     % (args.host, args.port, engine_desc, key))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

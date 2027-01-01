@@ -21,20 +21,48 @@ body{margin:0;background:var(--bg);color:var(--fg);
   .main{height:auto;min-height:420px}
   .logwrap{height:300px}
 }
-/* header */
-#hdr{display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+/* header: two intentional rows. The primary row keeps the switcher on one
+   line; the secondary row separates context/device details from versions. */
+#hdr{display:flex;flex-direction:column;align-items:stretch;gap:6px;
   background:var(--panel);border:1px solid var(--border);border-radius:8px;
-  padding:8px 14px}
-#hdr .ttl{font-size:16px;font-weight:650;letter-spacing:.2px}
-#hdr .ttl small{color:var(--dim);font-weight:400;font-size:13px}
-.dot{width:9px;height:9px;border-radius:50%;display:inline-block;
+  padding:7px 14px}
+.hdr-row{display:flex;align-items:center;min-width:0}
+.hdr-primary{gap:12px;flex-wrap:nowrap}
+.hdr-identity{display:flex;align-items:center;gap:10px;flex:1 1 auto;min-width:0}
+.hdr-brand{display:flex;align-items:center;gap:7px;flex:0 1 auto;min-width:0;max-width:440px}
+#hdr .ttl{font-size:16px;font-weight:650;letter-spacing:.2px;display:flex;
+  align-items:baseline;gap:5px;min-width:0;overflow:hidden;white-space:nowrap}
+#hdr .ttl small{color:var(--dim);font-weight:400;font-size:13px;display:block;
+  flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#hEngineName{flex:0 0 auto}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;flex:0 0 auto;
   background:var(--faint);box-shadow:0 0 6px currentColor;margin-right:6px}
 .dot.on{background:var(--green);color:var(--green)}
 .dot.warn{background:var(--amber);color:var(--amber)}
 .dot.off{background:var(--red);color:var(--red)}
 #readyTxt{font-weight:600;font-size:13px;letter-spacing:1px}
-.hstat{color:var(--dim);font-size:13px}
+/* The pills never wrap to a second line. When the row is tight, the tab strip
+   scrolls horizontally instead of turning into a ragged vertical column. */
+#engineTabs{display:flex;align-items:center;gap:6px;flex:1 1 280px;min-width:120px;
+  max-width:520px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;
+  scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+#engineTabs[hidden]{display:none}
+.engine-tab{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:26px;
+  flex:0 0 auto;padding:3px 9px;border:1px solid var(--border);border-radius:999px;
+  background:var(--panel2);color:var(--dim);font:inherit;font-size:12px;
+  line-height:1.2;cursor:pointer;white-space:nowrap}
+.engine-tab:hover{color:var(--fg);border-color:var(--faint)}
+.engine-tab.active{color:var(--fg);border-color:var(--accent);
+  background:rgba(88,166,255,.14);box-shadow:0 0 0 1px rgba(88,166,255,.12)}
+.engine-tab .dot{margin-right:0;flex:0 0 auto}
+.engine-tab .engine-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  max-width:150px;min-width:0}
+.engine-tab .engine-rate{color:var(--dim);font-family:var(--mono);font-size:11px;flex:0 0 auto}
+.engine-tab.active .engine-rate{color:var(--accent)}
+.hstat{color:var(--dim);font-size:13px;white-space:nowrap}
 .hsep{color:var(--faint);font-size:13px}
+.hdr-status{display:flex;align-items:center;gap:10px;flex:0 0 auto;
+  margin-left:auto;white-space:nowrap}
 /* Dashboard repo link: GitHub glyph; turns amber with a badge when the
    checkout is behind its origin (see /api/version). */
 .repo{display:inline-flex;align-items:center;gap:6px;color:var(--dim);text-decoration:none;line-height:1}
@@ -47,10 +75,43 @@ body{margin:0;background:var(--bg);color:var(--fg);
   border-radius:6px;padding:3px 9px;cursor:pointer}
 #updInstall:disabled{opacity:.6;cursor:default}
 .hstat b{color:var(--fg);font-weight:600}
-#hdr .spacer{flex:1}
-#devline{width:100%;color:var(--faint);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
-#devContext{display:flex;gap:16px;flex-wrap:wrap}
-#devSpec{text-align:right}
+#devline{width:auto;min-width:0;color:var(--faint);font-size:12px;display:flex;
+  align-items:center;justify-content:space-between;gap:6px 18px;flex-wrap:nowrap}
+.hdr-context{display:flex;align-items:center;gap:6px 14px;flex:1 1 0;min-width:0;overflow:hidden}
+#devContext{display:flex;align-items:center;gap:6px 12px;flex-wrap:nowrap;min-width:0;overflow:hidden}
+#devContext>span{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#devSpec{text-align:left;flex:0 1 auto;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.hdr-meta{display:flex;align-items:center;justify-content:flex-end;gap:4px 10px;
+  flex:0 1 auto;min-width:0;flex-wrap:nowrap;white-space:nowrap}
+/* Compact the header without letting the switcher become a column. */
+@media(max-width:1300px){
+  #hdr{padding:7px 10px;gap:5px}
+  .hdr-primary,.hdr-identity{gap:8px}
+  .hdr-brand{max-width:300px}
+  #engineTabs{flex-basis:220px;min-width:100px;max-width:360px}
+  .hdr-status{gap:8px}
+  #devline{gap:5px 10px}
+  .hdr-context,#devContext{gap:5px 8px}
+  .hdr-meta{gap:4px 8px}
+}
+@media(max-width:1100px){
+  .hdr-brand{max-width:240px}
+  #engineTabs{flex-basis:180px;min-width:90px;max-width:300px}
+  .hdr-status{gap:7px}
+  .hdr-status .hstat{font-size:12px}
+  #fitWrap{font-size:12px}
+}
+@media(max-width:900px){
+  .hdr-primary{flex-wrap:wrap}
+  .hdr-identity{flex:1 1 100%}
+  .hdr-status{width:100%;margin-left:0;justify-content:flex-end;flex-wrap:wrap}
+  #devline{flex-wrap:wrap}
+  .hdr-context,.hdr-meta{flex:1 1 100%}
+  .hdr-context{overflow:visible}
+  #devContext{flex-wrap:wrap;overflow:visible}
+  .hdr-meta{justify-content:flex-start;flex-wrap:wrap}
+}
 /* banner */
 #banner{display:none;padding:8px 14px;border-radius:8px;border:1px solid var(--red);
   background:rgba(248,81,73,.12);color:var(--red);font-weight:600;font-size:13px}
@@ -432,31 +493,46 @@ try{
 </head>
 <body>
 <div id="hdr">
-  <span class="dot" id="hdot"></span>
-  <span class="ttl">Splash Engine <small id="hModel">—</small></span>
-  <span id="readyTxt" class="hstat">…</span>
-  <span class="hstat">uptime <b id="hUp">—</b></span>
-  <span class="hstat">pid <b id="hPid">—</b></span>
-  <span class="hstat">port <b id="hPort">—</b></span>
-  <span class="spacer"></span>
-  <label id="fitWrap" title="On = panels compress to fill the viewport, no page scroll.
-    Off = panels show full content, the page scrolls to the log stream.
-    (choice is remembered)">
-    <input type="checkbox" id="fitTgl" checked> Fit on screen
-  </label>
-  <!-- Engine group (everything here describes Splash) | dashboard group. -->
-  <span class="hstat">Splash Engine <b id="hVersion">—</b> · schema <b id="hSchema">—</b> ·
-    <span id="hLastPoll">last poll —</span></span>
-  <span class="hsep" aria-hidden="true">│</span>
-  <span class="hstat"><b id="hProject">splash-dashboard</b> <b id="hDashVersion">—</b></span>
-  <!-- Dashboard repo link + update indicator (GET /api/version). -->
-  <a id="repoLink" class="repo" href="https://github.com/rickhuizinga/splash-dashboard"
-     target="_blank" rel="noopener" title="splash-dashboard on GitHub">
-    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>
-    <span id="updBadge" hidden></span>
-  </a>
-  <button id="updInstall" type="button" hidden>Install update</button>
-  <div id="devline"><span id="devContext"><span id="hCtx" class="unit"></span><span>counts are engine-lifetime · hist: samples since load/reset</span></span><span id="devSpec" class="unit"></span></div>
+  <div class="hdr-row hdr-primary">
+    <div class="hdr-identity">
+      <div class="hdr-brand">
+        <span class="dot" id="hdot"></span>
+        <span class="ttl"><span id="hEngineName">Splash Engine</span> <small id="hModel">—</small></span>
+      </div>
+      <div id="engineTabs" role="tablist" aria-label="Splash engines" hidden></div>
+    </div>
+    <div class="hdr-status">
+      <span id="readyTxt" class="hstat">…</span>
+      <span class="hstat">uptime <b id="hUp">—</b></span>
+      <span class="hstat">pid <b id="hPid">—</b></span>
+      <span class="hstat">port <b id="hPort">—</b></span>
+      <label id="fitWrap" title="On = panels compress to fill the viewport, no page scroll.
+        Off = panels show full content, the page scrolls to the log stream.
+        (choice is remembered)">
+        <input type="checkbox" id="fitTgl" checked> Fit on screen
+      </label>
+    </div>
+  </div>
+  <div id="devline">
+    <div class="hdr-context">
+      <span id="devContext"><span id="hCtx" class="unit"></span><span>counts are engine-lifetime · hist: samples since load/reset</span></span>
+      <span id="devSpec" class="unit"></span>
+    </div>
+    <div class="hdr-meta">
+      <!-- Engine group (everything here describes Splash) | dashboard group. -->
+      <span class="hstat">Splash Engine <b id="hVersion">—</b> · schema <b id="hSchema">—</b> ·
+        <span id="hLastPoll">last poll —</span></span>
+      <span class="hsep" aria-hidden="true">│</span>
+      <span class="hstat"><b id="hProject">splash-dashboard</b> <b id="hDashVersion">—</b></span>
+      <!-- Dashboard repo link + update indicator (GET /api/version). -->
+      <a id="repoLink" class="repo" href="https://github.com/rickhuizinga/splash-dashboard"
+         target="_blank" rel="noopener" title="splash-dashboard on GitHub">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>
+        <span id="updBadge" hidden></span>
+      </a>
+      <button id="updInstall" type="button" hidden>Install update</button>
+    </div>
+  </div>
 </div>
 <div id="banner"></div>
 <section id="kpis">
@@ -542,7 +618,7 @@ try{
   </div>
 <div class="gutter glog" id="gutLog" data-split="log" title="Drag to resize Log stream · double-click to reset"></div>
 <section class="logwrap" id="logwrap">
-  <div class="lttl">Log stream <span class="tag">tail -f · splash.{out,err}.log</span>
+  <div class="lttl">Log stream <span class="tag" id="logEngineTag">tail -f · splash.{out,err}.log</span>
     <span class="spacer"></span>
     <label id="logOrderWrap" title="Display order for the log stream.
       Checked (default) = newest-first: newest line on top (tail -f).
@@ -558,6 +634,6 @@ try{
   <button id="pauseChip">⏸ paused</button>
 </section>
 </main>
-<script src="app.js?v=16"></script>
+<script src="app.js?v=18"></script>
 </body>
 </html>

@@ -80,6 +80,35 @@ python3 dash.py --log-out ~/Library/Logs/Splash/server.log --log-err ''
 python3 dash.py --log-out ~/.omlx/logs/splash/<model>.log --log-err ''
 ```
 
+### Multiple engines
+
+Splash serves one model per process. To monitor several Splash servers, start
+the dashboard with a JSON configuration:
+
+```bash
+python3 dash.py --config ~/.config/splash-dashboard/engines.json
+```
+
+The top-level `"default"` field selects the default engine id. `"engines"` is
+a list of entries with `id`, `name`, `host`, `port`, `log_out`, and `log_err`;
+`model` (an optional display model ID) and `record` are also supported. See
+`config/engines.example.json` for a two-engine example. `~` is expanded in log
+and record paths.
+
+In multi-engine mode, `/api/status` returns the default engine's legacy
+top-level `ok`, `payload`, and `ts` fields alongside `default` and an
+`engines[]` list. `/api/log?since=tail:N&engine=<id>` selects an engine's log;
+without `engine`, the default is used. The header shows engine tabs only when
+two or more engines are configured, and the selected engine is remembered in
+`localStorage`. Single-engine setups show no engine pills.
+
+The legacy `--engine-host`, `--engine-port`, `--log-out`, `--log-err`, and
+`--engine-record` flags still work for a single engine when `--config` is
+omitted.
+
+Keep the dashboard localhost-only by default. The engine API key is proxied
+server-side and is not sent to the browser; do not expose the dashboard publicly.
+
 ### Splash under oMLX
 
 oMLX starts Splash on a random port with a per-start key. See

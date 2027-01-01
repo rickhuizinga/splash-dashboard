@@ -1,0 +1,23 @@
+{
+  "default": "engine-a",
+  "engines": [
+    {
+      "id": "engine-a",
+      "name": "Engine A",
+      "model": "example/model-a",
+      "host": "127.0.0.1",
+      "port": 8200,
+      "log_out": "~/Library/Logs/splash/engine-a.out.log",
+      "log_err": "~/Library/Logs/splash/engine-a.err.log"
+    },
+    {
+      "id": "engine-b",
+      "name": "Engine B",
+      "model": "example/model-b",
+      "host": "127.0.0.1",
+      "port": 8201,
+      "log_out": "~/Library/Logs/splash/engine-b.out.log",
+      "log_err": "~/Library/Logs/splash/engine-b.err.log"
+    }
+  ]
+}

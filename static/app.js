@@ -1,8 +1,8 @@
 /* Splash Engine dashboard — frontend (vanilla JS, no framework, no build).
- * Polls /api/status every 5 s; consumes /api/log SSE. All history is
- * client-side (ring buffers / histogram base) — the engine has no time
- * series. Engine down => explicit DOWN banner, last-known-good values
- * dimmed, never silent zeros.
+ * Polls multi-engine /api/status every 5 s; consumes the active engine's
+ * /api/log SSE. All history is client-side (ring buffers / histogram base) —
+ * the engine has no time series. Engine down => explicit DOWN banner,
+ * last-known-good values dimmed, never silent zeros.
  */
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -101,13 +101,25 @@ function setLogDocked(docked) {
   document.documentElement.classList.toggle("log-left", docked);
 }
 
+const ENGINE_KEY = "splashDashEngine";
 const S = {
-  status: null,        // last good /status payload
-  engine: "unknown",   // unknown | ok | down | auth
+  status: null,        // active engine's last known-good /status payload
+  engine: "unknown",   // active engine state: unknown | ok | down | auth
+  activeId: null,      // selected engine id
+  engines: [],         // latest status for every engine, in API order
+  engineMap: {},       // id -> latest engine status record
+  defaultEngine: null,
+  generation: 0,       // incremented on every engine switch; guards async work
+  pollSeq: 0,          // request sequence; overlapping polls are allowed
+  pollAppliedSeq: 0,   // last applied response; rejects out-of-order replies
+  logSource: null,
+  logRetryTimer: null,
+  logSettleTimer: null,
   startedAt: null,     // last-seen instance.started_at (restart detection)
   prev: {},            // previous poll values (delta arrows)
   histBase: null,      // per metric: engine-native {edges,cum} at the last baseline
-                       // reset (page load / engine restart / native shape drift)
+                       // reset (page load / engine switch / engine restart /
+                       // native shape drift)
   histEdges: {},       // per metric: {edges, lo, hi} — current adaptive display
                        // edge set + the p1/p99 range it was derived from; kept so
                        // re-derivation only fires on a meaningful distribution shift
@@ -180,60 +192,280 @@ function esc(s) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/* ---------------- status poll ---------------- */
+/* ---------------- multi-engine status poll ---------------- */
+function storedEngineId() {
+  try { return localStorage.getItem(ENGINE_KEY) || null; }
+  catch (e) { return null; }
+}
+function engineById(id) { return S.engineMap[id] || null; }
+function activeEngine() { return engineById(S.activeId); }
+function engineName(engine) {
+  return engine && (engine.name || engine.model || engine.id) || "Splash Engine";
+}
+function engineLogPath(engine) {
+  if (engine) {
+    for (const key of ["log_err", "log_out", "log"]) {
+      if (typeof engine[key] === "string" && engine[key]) return engine[key];
+    }
+  }
+  return "/Library/Logs/splash/";
+}
+function stateForEngine(engine) {
+  if (engine && engine.ok) return "ok";
+  const code = engine && engine.payload && engine.payload.code;
+  return code === "auth" ? "auth" : "down";
+}
+function engineDisplayPayload(engine) {
+  if (!engine) return {};
+  return engine.lastGood || (engine.ok ? engine.payload : null) || engine.payload || {};
+}
+
+function closeLogStream() {
+  if (S.logSource) {
+    const es = S.logSource;
+    S.logSource = null;
+    es.close();
+  }
+  if (S.logRetryTimer) { clearTimeout(S.logRetryTimer); S.logRetryTimer = null; }
+  if (S.logSettleTimer) { clearTimeout(S.logSettleTimer); S.logSettleTimer = null; }
+}
+
+function resetLogPane() {
+  closeLogStream();
+  S.logBuf = [];
+  S.paused = false;
+  S.newLines = 0;
+  S.atNewest = true;
+  S._logSettled = false;
+  S._logScrollAtCollapse = 0;
+  S._wasAtNewestAtCollapse = true;
+  S._collapseGuardAt = Date.now();
+  const log = $("log");
+  if (log) log.textContent = "";
+  const chip = $("pauseChip");
+  if (chip) chip.classList.remove("show");
+  const btn = $("btnPause");
+  if (btn) { btn.classList.remove("active"); btn.textContent = "⏸ pause"; }
+  const state = $("sseState");
+  if (state) state.textContent = "connecting…";
+}
+
+function resetActiveState() {
+  S.status = null;
+  S.engine = "unknown";
+  S.startedAt = null;
+  S.prev = {};
+  S.histBase = null;
+  S.histEdges = {};
+  S.lastEdgeKeys = {};
+  // Expert/PLE windows are engine-lifetime samples too.
+  if (typeof EXP_RING !== "undefined") EXP_RING.length = 0;
+  resetLogPane();
+}
+
+function renderEngineTabs() {
+  const tabs = $("engineTabs");
+  if (!tabs) return;
+  tabs.textContent = "";
+  if (S.engines.length <= 1) {
+    tabs.hidden = true;
+    return;
+  }
+  tabs.hidden = false;
+  for (const engine of S.engines) {
+    const state = stateForEngine(engine);
+    const payload = engineDisplayPayload(engine);
+    const ready = !!(engine.ok && engine.payload && engine.payload.ready);
+    const dotClass = state === "ok" ? (ready ? "on" : "warn")
+      : state === "auth" ? "warn" : "off";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "engine-tab" + (engine.id === S.activeId ? " active" : "");
+    button.dataset.engineId = engine.id;
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-selected", String(engine.id === S.activeId));
+    button.title = `${engineName(engine)} — ${state}${ready ? " / ready" : ""}` +
+      (engine.host && engine.port ? ` (${engine.host}:${engine.port})` : "");
+    const dot = document.createElement("span");
+    dot.className = "dot " + dotClass;
+    dot.setAttribute("aria-hidden", "true");
+    const name = document.createElement("span");
+    name.className = "engine-name";
+    name.textContent = engineName(engine);
+    button.append(dot, name);
+    const rate = payload.metrics && payload.metrics.decode_tokens_per_second;
+    if (rate != null && Number.isFinite(Number(rate))) {
+      const rateEl = document.createElement("span");
+      rateEl.className = "engine-rate";
+      rateEl.textContent = Number(rate).toFixed(1) + " tok/s";
+      button.appendChild(rateEl);
+    }
+    tabs.appendChild(button);
+  }
+}
+
+function renderLogTitle(engine) {
+  const tag = $("logEngineTag");
+  if (tag) tag.textContent = `tail -f · ${engineName(engine)} · ${engineLogPath(engine)}`;
+}
+
+function seedHistBase(st) {
+  if (S.histBase || !st || !st.latency) return;
+  S.histBase = {};
+  S.histEdges = {};
+  S.lastEdgeKeys = {};
+  for (const k of ["ttft", "itl", "queue"]) {
+    // Schema 6 (Splash 1.2.0): /status.latency.ttft renamed to latency.http_ttft.
+    const secName = k === "itl" ? "output_interval" : k === "queue" ? "native_queue" : "http_ttft";
+    const ec = edgeCum(st.latency && st.latency[secName]);
+    S.histBase[k] = ec || null;
+  }
+}
+
+function renderActiveRecord(engine) {
+  if (!engine) return;
+  const st = engineDisplayPayload(engine);
+  const raw = engine.payload || st;
+  S.status = st;
+  const sa = (st.instance || {}).started_at;
+  if (S.startedAt != null && sa != null && sa !== S.startedAt) onEngineRestart(sa);
+  S.startedAt = sa != null ? sa : null;
+  seedHistBase(st);
+  S.lastPollAt = Date.now();
+  renderAll(st, raw);
+  setEngineState(stateForEngine(engine), engine.payload && engine.payload.detail,
+                 engine.payload && engine.payload.key_sent === false);
+  renderLogTitle(engine);
+}
+
+function activateEngine(id) {
+  const engine = engineById(id);
+  if (!engine) return;
+  // Invalidate both the in-flight poll and every old SSE callback before
+  // resetting the view. The new generation is captured by openLogStream().
+  S.generation++;
+  S.activeId = id;
+  try { localStorage.setItem(ENGINE_KEY, id); } catch (e) { /* private mode */ }
+  resetActiveState();
+  renderActiveRecord(engine);
+  renderEngineTabs();
+  openLogStream();
+}
+
+function selectEngine(id) {
+  if (!id || id === S.activeId || !engineById(id)) return;
+  activateEngine(id);
+}
+
+function statusEngineItems(body) {
+  if (body && Array.isArray(body.engines)) return body.engines;
+  // Accept the old single-engine response as a one-engine config. This keeps
+  // the frontend usable while a backend is being upgraded to CONTRACT.md.
+  if (body && Object.prototype.hasOwnProperty.call(body, "payload")) {
+    const old = body.engine && typeof body.engine === "object" ? body.engine : {};
+    return [{
+      id: old.id || body.engine_id || "default",
+      name: old.name || body.engine_name || "Splash",
+      host: old.host || body.host,
+      port: old.port || body.port,
+      ok: body.ok,
+      payload: body.payload,
+      ts: body.ts,
+    }];
+  }
+  return [];
+}
+
+function mergeEngineStatuses(body, items) {
+  const oldMap = S.engineMap || {};
+  const map = {}, list = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const id = String(item.id || "default");
+    const old = oldMap[id] || {};
+    const engine = Object.assign({}, old, item, {id});
+    engine.name = String(item.name || old.name || item.model || id);
+    engine.ok = !!item.ok;
+    engine.payload = item.payload && typeof item.payload === "object" ? item.payload : {};
+    engine.ts = item.ts != null ? item.ts : (old.ts != null ? old.ts : body.ts);
+    // A failed poll retains the last good payload for the stale view, while
+    // `payload` always describes the latest engine/auth/down state.
+    if (engine.ok) engine.lastGood = engine.payload;
+    else if (!engine.lastGood) engine.lastGood = null;
+    map[id] = engine;
+    list.push(engine);
+  }
+  S.engineMap = map;
+  S.engines = list;
+  if (body.default != null) S.defaultEngine = String(body.default);
+}
+
+function chooseEngineId(body) {
+  const ids = S.engines.map((engine) => engine.id);
+  if (S.activeId && ids.includes(S.activeId)) return S.activeId;
+  const stored = storedEngineId();
+  if (stored && ids.includes(stored)) return stored;
+  const preferred = body && body.default != null ? String(body.default) : S.defaultEngine;
+  if (preferred && ids.includes(preferred)) return preferred;
+  return ids[0] || null;
+}
+
+function markActiveDown(detail) {
+  const engine = activeEngine();
+  if (!engine) { setEngineState("down", detail); return; }
+  engine.ok = false;
+  engine.payload = {code: "engine_down", detail};
+  engine.ts = Date.now() / 1000;
+  renderActiveRecord(engine);
+}
+
 async function pollStatus() {
+  const generation = S.generation;
+  const seq = ++S.pollSeq;
   let body = null;
   try {
     const r = await fetch("/api/status", { cache: "no-store" });
     if (r.ok) body = await r.json();
   } catch (e) { /* offline / backend restart — keep last state */ }
+  // A switch makes this response irrelevant to the current view. For
+  // overlapping polls, only reject a reply older than the last applied reply;
+  // a newer request being in flight must not starve a slow backend.
+  if (generation !== S.generation || seq < S.pollAppliedSeq) return;
+  S.pollAppliedSeq = seq;
   if (!body) {
-    if (S.engine !== "down") setEngineState("down", "dashboard backend unreachable");
+    markActiveDown("dashboard backend unreachable");
+    renderEngineTabs();
     return;
   }
-  if (!body.ok) {
-    setEngineState(body.payload && body.payload.code || "down",
-                    body.payload && body.payload.detail || "unknown",
-                    body.payload && body.payload.key_sent === false);
+  const items = statusEngineItems(body);
+  if (!items.length) {
+    markActiveDown("no engines configured");
+    renderEngineTabs();
     return;
   }
-  const st = body.payload;
-  const prevStarted = S.startedAt;
-  S.status = st;
-  setEngineState("ok");
-  const sa = (st.instance || {}).started_at;
-  if (S.startedAt != null && sa != null && sa !== S.startedAt) {
-    onEngineRestart(sa);
+  mergeEngineStatuses(body, items);
+  const id = chooseEngineId(body);
+  if (!id) {
+    markActiveDown("no engines configured");
+    renderEngineTabs();
+    return;
   }
-  S.startedAt = sa;
-  // Histogram baseline: seed on first good poll, reset after an engine
-  // restart. Store the FULL edgeCum() result ({edges, cum}) — renderHistograms
-  // compares base.edges against the live edge set to detect shape drift.
-  // Bars then show NEW samples since load/reset, diffed at NATIVE engine
-  // resolution and re-binned into adaptive display edges (see renderHistograms).
-  if (!S.histBase) {
-    S.histBase = {};
-    S.histEdges = {};                   // left unset per metric until the first
-                                        // real sample batch lands (the baseline
-                                        // equals the current buckets, so newCum
-                                        // is zero and no scale can be derived)
-    S.lastEdgeKeys = {};
-    for (const k of ["ttft", "itl", "queue"]) {
-      // Schema 6 (Splash 1.2.0): /status.latency.ttft renamed to latency.http_ttft.
-      const secName = k === "itl" ? "output_interval" : k === "queue" ? "native_queue" : "http_ttft";
-      const ec = edgeCum(st.latency && st.latency[secName]);
-      if (!ec) { S.histBase[k] = null; continue; }
-      S.histBase[k] = ec;               // baseline = what the engine already has
-    }
-  }
-  renderAll(st);
-  S.lastPollAt = Date.now();
+  if (S.activeId !== id || !engineById(S.activeId)) activateEngine(id);
+  else renderActiveRecord(engineById(id));
+  // This rebuilds every pill, so inactive engines' dots and rates also move
+  // with each poll; only the active pill feeds the full dashboard panels.
+  renderEngineTabs();
 }
 
 function setEngineState(state, detail, noKeySent) {
   S.engine = state;
+  const engine = activeEngine();
   const dot = $("hdot"), txt = $("readyTxt"), banner = $("banner");
   dot.className = "dot " + (state === "ok" ? "on" : state === "auth" ? "warn" : "off");
+  const name = esc(String(engineName(engine)));
+  const id = engine && engine.id ? engine.id : "default";
+  const logPath = esc(engineLogPath(engine));
+  const launch = esc(`system/ai.splash.${id}`);
   if (state === "ok" && S.status) {
     txt.textContent = S.status.ready ? "READY" : "NOT READY";
     txt.style.color = S.status.ready ? "var(--green)" : "var(--amber)";
@@ -243,28 +475,30 @@ function setEngineState(state, detail, noKeySent) {
     txt.textContent = "AUTH?";
     txt.style.color = "var(--amber)";
     banner.className = "auth show";
-    if (noKeySent) {
-      banner.innerHTML = `No API key was sent — the engine requires one and rejected the request (HTTP 401/403). ` +
-        `Set <code>$SPLASH_API_KEY</code> in the dashboard environment to the engine's ` +
-        `<code>--api-key</code> value (plist: <code>~/Library/LaunchAgents/ai.splash.serve.plist</code>), then restart the dashboard.`;
-    } else {
-      banner.innerHTML = `SPLASH_API_KEY mismatch — the engine rejected the dashboard's key (HTTP 401/403). ` +
-        `Check $SPLASH_API_KEY in the dashboard environment matches the engine's --api-key (plist: ` +
-        `<code>~/Library/LaunchAgents/ai.splash.serve.plist</code>), then restart the dashboard.`;
-    }
+    const keyMessage = noKeySent
+      ? `No API key was sent — ${name} requires one. Set <code>$SPLASH_API_KEY</code> ` +
+        `in the dashboard environment to its <code>--api-key</code> value. `
+      : `SPLASH_API_KEY mismatch — ${name} rejected the dashboard's key (HTTP 401/403). ` +
+        `Check <code>$SPLASH_API_KEY</code> against its <code>--api-key</code> value. `;
+    banner.innerHTML = keyMessage + `Check <code>${logPath}</code> and ` +
+      `<code>launchctl print ${launch}</code>, then restart the dashboard.`;
     document.body.classList.add("stale");
   } else {
     txt.textContent = "DOWN";
     txt.style.color = "var(--red)";
     banner.className = "show";
-    banner.innerHTML = `ENGINE DOWN — launchd will restart it (KeepAlive). ` +
-      `Check <code>launchctl print gui/501/ai.splash.serve</code> and ` +
-      `<code>~/Library/Logs/splash/splash.err.log</code>. Last known-good values shown below (stale).`;
+    const stale = S.status && S.status.instance
+      ? " Last known-good values shown below (stale)." : "";
+    banner.innerHTML = `ENGINE DOWN — ${name}. Check <code>${logPath}</code> and ` +
+      `<code>launchctl print ${launch}</code>.${stale}`;
     document.body.classList.add("stale");
   }
-  $("hLastPoll").textContent = "last poll " + (S.lastPollAt ?
-    new Date(S.lastPollAt).toLocaleTimeString() : "—") +
-    (state !== "ok" ? " · " + (detail || "") : "");
+  const lastPoll = $("hLastPoll");
+  if (lastPoll) {
+    lastPoll.textContent = "last poll " + (S.lastPollAt ?
+      new Date(S.lastPollAt).toLocaleTimeString() : "—") +
+      (state !== "ok" ? " · " + (detail || "") : "");
+  }
 }
 
 function onEngineRestart(sa) {
@@ -294,7 +528,7 @@ function edgeCum(sec) {
 }
 
 /* ---------------- render ---------------- */
-function renderAll(st) {
+function renderAll(st, rawPayload) {
   const p = st || S.status || {};
   renderHeader(p);
   renderKpis(p);
@@ -303,7 +537,7 @@ function renderAll(st) {
   renderMemory(p);
   renderHistograms(p);
   if (st) {
-    $("rawPre").textContent = JSON.stringify(st, null, 2);
+    $("rawPre").textContent = JSON.stringify(rawPayload !== undefined ? rawPayload : st, null, 2);
     S.prev = {
       decode: (p.metrics || {}).decode_tokens_per_second,
       prefill: (p.metrics || {}).prefill_tokens_per_second,
@@ -313,16 +547,24 @@ function renderAll(st) {
 
 function renderHeader(p) {
   const ins = p.instance || {};
+  const engine = activeEngine();
+  const name = engineName(engine);
+  const titleName = $("hEngineName");
+  if (titleName) titleName.textContent = name;
   // Schema 6 model names are long (e.g. "unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M").
   // Show the org-stripped form in the header, carry the FULL name in a hover
-  // tooltip so nothing is silently lost (the engine exposes no separate alias).
-  if (ins.model) {
-    $("hModel").textContent = "— " + shortModel(ins.model);
-    $("hModel").title = ins.model;
-    document.title = "Splash Engine — " + shortModel(ins.model);
-  }
+  // tooltip so nothing is silently lost. Down/auth payloads may have no
+  // instance object, so fall back to the configured engine metadata.
+  const model = (engine && engine.model) || ins.model || name;
+  const modelText = String(model);
+  $("hModel").textContent = "— " + shortModel(modelText);
+  $("hModel").title = modelText;
+  document.title = `${name} — ${ins.model || (engine && engine.model) ? shortModel(modelText) : "Dashboard"}`;
   if (ins.port != null) $("hPort").textContent = ins.port;
+  else if (engine && engine.port != null) $("hPort").textContent = engine.port;
+  else $("hPort").textContent = "—";
   if (ins.pid != null) $("hPid").textContent = ins.pid;
+  else $("hPid").textContent = "—";
   $("hSchema").textContent = "v" + (p.schema_version != null ? p.schema_version : "—");
   const b = p.identity && p.identity.cache && p.identity.cache.build_id;
   // Header shows the engine VERSION (dash.py resolves it from the installed
@@ -1506,34 +1748,56 @@ function setLogDir(dir) {
  * reconnecting client. The base per-line path pins reliably and is what
  * production runs, so it is the correct baseline to preserve. */
 function openLogStream() {
-  const es = new EventSource("/api/log?since=tail:200");
-  es.addEventListener("open", () => { $("sseState").textContent = "live"; });
-  // t_7012e88c AC-4: the ?since=tail:200 backfill streams in as a burst of
-  // 'log' events shortly after the connection opens. Until that burst drains,
-  // appendLog() force-pins to the newest line (S._logSettled is false) so the
-  // first paint is newest-on-top even though a synchronous column-reverse
-  // burst would otherwise settle at the oldest end. Flip the flag once the
-  // burst has drained: from then on a deliberate user scroll to read history
-  // is respected and no longer overridden. 400 ms comfortably covers a
-  // 200-line burst on localhost (it arrives in a few ms); the window is a
-  // no-op if the pane already follows the newest line.
-  setTimeout(() => { S._logSettled = true; }, 400);
+  const id = S.activeId;
+  if (!id) return;
+  const generation = S.generation;
+  if (S.logSource) {
+    const old = S.logSource;
+    S.logSource = null;
+    old.close();
+  }
+  if (S.logRetryTimer) { clearTimeout(S.logRetryTimer); S.logRetryTimer = null; }
+  if (S.logSettleTimer) { clearTimeout(S.logSettleTimer); S.logSettleTimer = null; }
+  const es = new EventSource("/api/log?since=tail:200&engine=" + encodeURIComponent(id));
+  S.logSource = es;
+  // Every callback checks both the switch generation and the source identity.
+  // This covers late frames, error events, reconnect timers, and the backfill
+  // settle timer after a rapid sequence of engine switches.
+  const current = () => generation === S.generation && id === S.activeId && S.logSource === es;
+  es.addEventListener("open", () => { if (current()) $("sseState").textContent = "live"; });
+  // The ?since=tail:200 backfill streams in as a burst of 'log' events shortly
+  // after the connection opens. Until that burst drains, appendLog() force-pins
+  // to the newest line; the old 400 ms window remains unchanged.
+  S.logSettleTimer = setTimeout(() => {
+    if (current()) S._logSettled = true;
+    S.logSettleTimer = null;
+  }, 400);
   es.addEventListener("error", () => {
+    if (!current()) return;
     $("sseState").textContent = "reconnecting…";
     es.close();
-    setTimeout(openLogStream, 2000);
+    if (S.logSource === es) S.logSource = null;
+    if (S.logSettleTimer) { clearTimeout(S.logSettleTimer); S.logSettleTimer = null; }
+    S.logRetryTimer = setTimeout(() => {
+      S.logRetryTimer = null;
+      if (generation === S.generation && id === S.activeId) openLogStream();
+    }, 2000);
   });
-  es.addEventListener("log", (e) => {
-    try { appendLog(JSON.parse(e.data)); } catch (err) { /* skip bad frame */ }
-  });
-  es.addEventListener("rotation", (e) => {
-    try { appendLog(JSON.parse(e.data)); } catch (err) { /* ignore */ }
-  });
-  es.addEventListener("restart", (e) => {
-    try { appendLog(JSON.parse(e.data)); } catch (err) { /* ignore */ }
-  });
+  const onItem = (e) => {
+    if (!current()) return;
+    try {
+      const item = JSON.parse(e.data);
+      // The backend tags every item with its engine. Also accept legacy items
+      // without a tag, but never render another engine's tagged frame.
+      if (item.engine && String(item.engine) !== id) return;
+      appendLog(item);
+    } catch (err) { /* skip bad frame */ }
+  };
+  es.addEventListener("log", onItem);
+  es.addEventListener("rotation", onItem);
+  es.addEventListener("restart", onItem);
   // ping keeps the browser from ever seeing a dead connection silently
-  es.addEventListener("ping", () => { $("sseState").textContent = "live"; });
+  es.addEventListener("ping", () => { if (current()) $("sseState").textContent = "live"; });
 }
 
 /* ---------------- init ---------------- */
@@ -1650,7 +1914,17 @@ function init() {
   logOrderTgl.addEventListener("change", () => {
     setLogDir(logOrderTgl.checked ? "new" : "old");
   });
-  openLogStream();
+  // Engine pills use event delegation because renderEngineTabs() rebuilds the
+  // pills after every status poll. Native buttons keep keyboard activation.
+  const engineTabs = $("engineTabs");
+  if (engineTabs) {
+    engineTabs.addEventListener("click", (e) => {
+      const tab = e.target.closest && e.target.closest(".engine-tab");
+      if (tab) selectEngine(tab.dataset.engineId);
+    });
+  }
+  // The first status response supplies the engine ids, so the initial SSE
+  // stream is opened by activateEngine() with the selected engine id.
   pollStatus();
   setInterval(pollStatus, 5000);
 }
