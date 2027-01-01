@@ -479,32 +479,28 @@ function renderLive(p) {
      `b4 ${fmtInt(sc.decode_batches_by_width && sc.decode_batches_by_width.b4)}`],
   ]);
   $("activeReqB").innerHTML = renderActiveRequests(p);
+  const dbatchH = $("dbatchH"), dbatchT = $("dbatchT");
+  const hideDbatch = p.schema_version >= 9;
+  // Schema 9 no longer carries a per-batch snapshot; its aggregate values are
+  // already shown in the six KPI tiles. Hide both elements on every render so
+  // an older engine can make the section visible again.
+  if (dbatchH) dbatchH.hidden = hideDbatch;
+  if (dbatchT) dbatchT.hidden = hideDbatch;
+  if (hideDbatch) {
+    if (dbatchT) dbatchT.innerHTML = "";
+    return;
+  }
   const db = m.current_decode_batch || {};
   if (db.valid) {
     // Schema <= 8: preserve the original current-batch snapshot.
-    $("dbatchT").innerHTML = rows([
+    dbatchT.innerHTML = rows([
       ["width", fmtInt(db.width)],
       ["output tok", fmtInt(db.output_tokens)],
       ["drafted / accepted", `${fmtInt(db.drafted_tokens)} / ${fmtInt(db.accepted_draft_tokens)}`],
       ["rate", (db.tokens_per_second != null ? db.tokens_per_second.toFixed(1) : "—") + " tok/s"],
     ]);
-  } else if (p.schema_version >= 9) {
-    // Schema 9 removed the per-batch snapshot. These values are engine
-    // aggregates, not a live batch width or a per-request speed.
-    // draft_acceptance_rate is a 0–1 ratio (confirmed against the live
-    // accepted/drafted token counts), so fmtPct applies the percent scale.
-    $("dbatchT").innerHTML = rows([
-      ["decoding requests", fmtInt(sc.decoding)],
-      ["aggregate decode tok/s (since start)",
-       m.decode_tokens_per_second != null
-         ? m.decode_tokens_per_second.toFixed(1) + " tok/s" : "—"],
-      ["drafted / accepted tokens (since start)",
-       `${fmtInt(m.drafted_tokens)} / ${fmtInt(m.accepted_draft_tokens)}`],
-      ["draft acceptance rate (since start)", fmtPct(m.draft_acceptance_rate)],
-      ["output tokens (since start)", fmtInt(m.decode_output_tokens)],
-    ]);
   } else {
-    $("dbatchT").innerHTML = '<tr><td class="k">no active decode batch</td></tr>';
+    dbatchT.innerHTML = '<tr><td class="k">no active decode batch</td></tr>';
   }
 }
 
@@ -765,7 +761,7 @@ function renderExperts(p) {
   const se = p.streamed_experts || {};
   const st = p.streamed_table || {};
   const total = se.experts || 0;
-  const barWrap = $("expBarWrap"), tbl0 = $("expT");
+  const barWrap = $("expBarWrap");
 
   // Ring sample first, so the PLE section's "last min" works even with no expert streaming.
   const pre = se.prefill || {}, dec = se.decode || {};
@@ -779,17 +775,9 @@ function renderExperts(p) {
   while (EXP_RING.length && s.t - EXP_RING[0].t > 120000) EXP_RING.shift();
 
   if (!total) {
-    // No streamed experts: either every routed expert fits in the resident weights
-    // (e.g. --expert-memory large enough) or the model is dense. One line, no bar/table.
-    const b = (p.memory_plan && p.memory_plan.budget) || {};
-    const w = b.target_weights_bytes;
-    if (w == null && !st.table_bytes) { sec.hidden = true; return; }
-    sec.hidden = false;
-    if (barWrap) barWrap.hidden = true;
-    if (tbl0) tbl0.innerHTML = "";
-    const line = $("expLine");
-    if (line) line.innerHTML = `No expert streaming: all weights resident in memory` +
-      (w != null ? ` (<b>${fmtGiB(w)}</b>)` : "") + ` &nbsp;·&nbsp; 0 expert SSD reads`;
+    // Ring sampling above must continue even when the section is hidden: PLE
+    // uses these samples for its "last min" display.
+    sec.hidden = true;
     return;
   }
   sec.hidden = false;

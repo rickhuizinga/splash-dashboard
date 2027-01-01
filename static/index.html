@@ -483,7 +483,7 @@ try{
         <thead><tr><td class="k">id</td><td class="k prio" title="priority: +1 foreground · 0 normal · -1 background">prio</td><td class="k">phase</td><td class="k">prompt</td><td class="k">output</td><td class="k">age</td></tr></thead>
         <tbody id="activeReqB"></tbody>
       </table>
-      <h3 style="margin-top:8px">Decode activity</h3>
+      <h3 id="dbatchH" style="margin-top:8px">Decode activity</h3>
       <table class="t" id="dbatchT"></table>
       </div>
     </div>
@@ -516,7 +516,8 @@ try{
       <div id="ssdOff" hidden>SSD cache: disabled</div>
       <!-- Expert tier. Routed-expert weights: GPU-memory store vs SSD.
            When the engine streams no experts (all resident in the weights, or a
-           dense model), only #expLine renders, with the bar and table hidden. -->
+           dense model), the entire #expSec is hidden; EXP_RING sampling still
+           continues so the PLE section's "last min" remains available. -->
       <div id="expSec" hidden>
         <h3 style="margin-top:8px">Expert tier <span class="tag">memory store / SSD · since start + last min</span></h3>
         <div id="expLine"></div>
