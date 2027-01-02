@@ -112,6 +112,53 @@ body{margin:0;background:var(--bg);color:var(--fg);
   #devContext{flex-wrap:wrap;overflow:visible}
   .hdr-meta{justify-content:flex-start;flex-wrap:wrap}
 }
+/* Phone layout: keep the brand on its own line, make the engine switcher a
+   full-width scroll strip, and let all status/metadata content wrap. */
+@media(max-width:700px){
+  #hdr{width:100%;max-width:100%;min-width:0;overflow:visible}
+  .hdr-primary{flex-direction:column;align-items:stretch;gap:6px;width:100%;max-width:100%}
+  .hdr-identity{flex:0 0 auto;flex-wrap:wrap;align-items:center;gap:6px;width:100%;max-width:100%}
+  .hdr-brand{flex:1 1 100%;width:100%;max-width:100%}
+  #hdr .ttl{flex:1 1 auto;max-width:100%}
+  #hEngineName{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #engineTabs{flex:1 1 100%;width:100%;max-width:100%;min-width:0;overflow-x:auto;overflow-y:hidden}
+  .hdr-status{width:100%;max-width:100%;min-width:0;flex:0 0 auto;margin-left:0;
+    justify-content:flex-start;flex-wrap:wrap;white-space:normal;gap:6px 10px}
+  .hdr-status .hstat{white-space:normal;overflow-wrap:anywhere}
+  #hdr #fitWrap{flex:0 0 auto;max-width:100%;white-space:nowrap}
+  #fitTgl{flex:0 0 auto}
+  #devline{width:100%;max-width:100%;flex-direction:column;align-items:stretch;
+    justify-content:flex-start;overflow:visible}
+  .hdr-context,.hdr-meta{flex:0 0 auto;width:100%;max-width:100%;min-width:0;
+    flex-wrap:wrap;white-space:normal;overflow:visible}
+  .hdr-context{align-items:flex-start}
+  #devContext{width:100%;max-width:100%;align-items:flex-start;flex-wrap:wrap;overflow:visible}
+  #devContext>span{max-width:100%;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+  #devSpec{flex:1 1 100%;width:100%;max-width:100%;overflow:visible;
+    text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+  .hdr-meta{justify-content:flex-start;align-items:flex-start}
+  .hdr-meta .hstat,#hLastPoll{white-space:normal;overflow-wrap:anywhere}
+  .hdr-meta .repo{max-width:100%;min-width:0}
+  .repo svg{flex:0 0 auto}
+  #updBadge,#updInstall{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+}
+@media(max-width:480px){
+  #hdr{padding:6px 8px;gap:5px}
+  .hdr-primary,.hdr-identity{gap:5px}
+  .hdr-brand{gap:5px}
+  #hdr .ttl{font-size:15px;gap:4px}
+  #hdr .ttl small{font-size:12px}
+  #engineTabs{gap:5px}
+  .engine-tab{padding:3px 7px}
+  .engine-tab .engine-name{max-width:120px}
+  .hdr-status{gap:5px 8px}
+  #hdr #fitWrap{gap:4px;font-size:12px}
+  #devline{gap:4px;font-size:11px}
+  .hdr-context,#devContext{gap:4px 6px}
+  .hdr-meta{gap:3px 7px}
+  .hdr-meta .hstat,#devline .unit,#updBadge,#updInstall{font-size:11px}
+  .hdr-meta .hsep{display:none}
+}
 /* banner */
 #banner{display:none;padding:8px 14px;border-radius:8px;border:1px solid var(--red);
   background:rgba(248,81,73,.12);color:var(--red);font-weight:600;font-size:13px}
